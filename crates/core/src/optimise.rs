@@ -39,6 +39,8 @@ pub struct Descent {
     finest: f64,
     area: f64,
     centre: P2,
+    /// Height of the line of symmetry, if there is one.
+    mirror: Option<f64>,
 }
 
 /// Outline distance below which a vertex counts as resting on the covered shape.
@@ -63,11 +65,13 @@ impl Descent {
     /// A descent that starts from `shape` and keeps to `constraint`.
     ///
     /// The smoothing lengths scale with the shape, down to a floor set by the
-    /// lattice.
+    /// lattice. With `mirror`, the shape must come from [`Shape::mirrored`] at
+    /// that height, and it stays symmetric.
     #[must_use]
-    pub fn new(shape: &Shape, constraint: Constraint) -> Self {
+    pub fn new(shape: &Shape, constraint: Constraint, mirror: Option<f64>) -> Self {
         let d = shape.equivalent_diameter();
         Self {
+            mirror,
             constraint,
             smoothing: (d / 8.0).max(2.5),
             finest: (d / 24.0).max(0.8),
@@ -96,6 +100,9 @@ impl Descent {
         let mut wrap = Shape { pts }.resampled(n);
         self.fair(&mut wrap, 4.0);
         self.cover(&mut wrap, inner);
+        if let Some(y) = self.mirror {
+            wrap.symmetrise(y);
+        }
         wrap
     }
 
@@ -204,6 +211,9 @@ impl Descent {
                 next = next.moved([self.centre[0] - c[0], self.centre[1] - c[1]]);
             }
             Constraint::Cover(inner) => self.cover(&mut next, inner),
+        }
+        if let Some(y) = self.mirror {
+            next.symmetrise(y);
         }
         (next.area() > 0.0 && !next.self_intersects()).then_some(next)
     }
@@ -357,7 +367,7 @@ mod tests {
     #[test]
     fn keeps_area_and_centre_while_descending() {
         let mut s = Shape::circle([50.0, 40.0], 10.0, 120);
-        let d = Descent::new(&s, Constraint::Area);
+        let d = Descent::new(&s, Constraint::Area, None);
         for _ in 0..20 {
             let dir = d.direction(&s, &flatten(&s, 40.0));
             assert!(dir.slope < 0.0);
@@ -375,7 +385,7 @@ mod tests {
         // If the gradient is a multiple of the area gradient, no motion that
         // keeps the area helps.
         let s = Shape::ellipse([50.0, 40.0], 12.0, 6.0, 100);
-        let d = Descent::new(&s, Constraint::Area);
+        let d = Descent::new(&s, Constraint::Area, None);
         let g: Vec<P2> = s.area_normals().iter().map(|n| [3.0 * n[0], 3.0 * n[1]]).collect();
         assert!(d.direction(&s, &g).slope == 0.0);
     }
@@ -384,7 +394,7 @@ mod tests {
     fn a_square_loses_its_corners_without_folding() {
         let c = [[40.0, 30.0], [61.0, 30.0], [61.0, 51.0], [40.0, 51.0]];
         let mut s = Shape::new(c.to_vec()).resampled(200);
-        let d = Descent::new(&s, Constraint::Area);
+        let d = Descent::new(&s, Constraint::Area, None);
         for k in 0..20 {
             let dir = d.direction(&s, &flatten(&s, 40.5));
             s = d.advance(&s, &dir, 0.8).unwrap_or_else(|| panic!("folded at step {k}"));
@@ -394,7 +404,7 @@ mod tests {
     #[test]
     fn never_cuts_into_the_covered_shape() {
         let inner = Shape::new(vec![[40.0, 35.0], [52.0, 35.0], [52.0, 45.0], [40.0, 45.0]]).resampled(100);
-        let d = Descent::new(&inner, Constraint::Cover(inner.clone()));
+        let d = Descent::new(&inner, Constraint::Cover(inner.clone()), None);
         let mut s = d.first(&inner);
         // Push the front out and everything else in.
         for _ in 0..15 {

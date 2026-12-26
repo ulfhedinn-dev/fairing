@@ -172,6 +172,69 @@ impl Shape {
         Self { pts }
     }
 
+    /// The shape with its part above height `y` reflected onto the part below,
+    /// as `n` vertices (`n` even). Vertex `k` mirrors vertex `n - k`, and
+    /// vertices 0 and `n / 2` are on the line. Returns `None` if the shape does
+    /// not cross the line.
+    #[must_use]
+    pub fn mirrored(&self, y: f64, n: usize) -> Option<Self> {
+        let count = self.len();
+        // Where the outline rises through the line, furthest downstream.
+        let mut start: Option<(usize, P2)> = None;
+        for (k, (a, b)) in self.edges().enumerate() {
+            if a[1] <= y && b[1] > y {
+                let t = (y - a[1]) / (b[1] - a[1]);
+                let x = a[0] + t * (b[0] - a[0]);
+                if start.is_none_or(|(_, p)| x > p[0]) {
+                    start = Some((k, [x, y]));
+                }
+            }
+        }
+        let (k0, p0) = start?;
+        let mut path = vec![p0];
+        for j in 1..=count {
+            let (a, b) = (self.pts[(k0 + j) % count], self.pts[(k0 + j + 1) % count]);
+            path.push(a);
+            if b[1] <= y {
+                let t = (y - a[1]) / (b[1] - a[1]);
+                path.push([a[0] + t * (b[0] - a[0]), y]);
+                break;
+            }
+        }
+        // Walk the half outline in equal steps, then reflect it.
+        let lens: Vec<f64> = path.windows(2).map(|w| len(sub(w[1], w[0]))).collect();
+        let step = lens.iter().sum::<f64>() / (n / 2) as f64;
+        let (mut seg, mut before) = (0, 0.0);
+        let mut upper = Vec::with_capacity(n);
+        for j in 0..n / 2 {
+            let s = j as f64 * step;
+            while seg + 1 < lens.len() && s > before + lens[seg] {
+                before += lens[seg];
+                seg += 1;
+            }
+            let t = if lens[seg] > 0.0 { (s - before) / lens[seg] } else { 0.0 };
+            let (a, b) = (path[seg], path[seg + 1]);
+            upper.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
+        }
+        upper.push(*path.last()?);
+        let lower: Vec<P2> =
+            upper[1..n / 2].iter().rev().map(|p| [p[0], 2.0 * y - p[1]]).collect();
+        upper.extend(lower);
+        Some(Self { pts: upper })
+    }
+
+    /// Removes rounding asymmetry from a shape made by [`Shape::mirrored`].
+    pub fn symmetrise(&mut self, y: f64) {
+        let n = self.len();
+        for k in 0..=n / 2 {
+            let j = (n - k) % n;
+            let (a, b) = (self.pts[k], self.pts[j]);
+            let (x, h) = (0.5 * (a[0] + b[0]), 0.5 * (a[1] - b[1]));
+            self.pts[k] = [x, y + h];
+            self.pts[j] = [x, y - h];
+        }
+    }
+
     /// Ratio of the longest edge to the shortest.
     #[must_use]
     pub fn edge_ratio(&self) -> f64 {
@@ -310,6 +373,22 @@ mod tests {
         assert_eq!(r.len(), 100);
         assert!(r.edge_ratio() < 1.01);
         assert!((r.area() - s.area()).abs() / s.area() < 3e-3);
+    }
+
+    #[test]
+    fn mirroring_makes_a_symmetric_outline() {
+        let s = Shape::ellipse([10.0, 5.3], 6.0, 3.0, 200).rotated(0.3);
+        let mut m = s.mirrored(5.0, 120).unwrap();
+        assert_eq!(m.len(), 120);
+        assert!(m.area() > 0.0 && m.edge_ratio() < 1.2);
+        for k in 0..120 {
+            let (a, b) = (m.pts[k], m.pts[(120 - k) % 120]);
+            assert!((a[0] - b[0]).abs() < 1e-12 && (a[1] + b[1] - 10.0).abs() < 1e-12);
+        }
+        let before = m.clone();
+        m.symmetrise(5.0);
+        assert!(m.pts.iter().zip(&before.pts).all(|(a, b)| len(sub(*a, *b)) < 1e-12));
+        assert!(s.mirrored(20.0, 120).is_none());
     }
 
     #[test]

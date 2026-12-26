@@ -62,14 +62,18 @@ pub struct Record {
 
 /// Decides when a sequence of values has settled.
 ///
-/// The iterates approach the limit roughly geometrically, so the recent spread
-/// is a fair estimate of the remaining error.
+/// A flat stretch is not enough, because the force can pause while the wake is
+/// still moving. The error is taken to be the recent spread of the value, or the
+/// rate of change of the field over a typical settling time if that is larger.
+/// Against fully converged flows at Reynolds numbers from 5 to 100 this
+/// overestimates the true error more often than not.
 #[derive(Default)]
 struct Settling(Vec<f64>);
 
 impl Settling {
-    fn push(&mut self, v: f64) -> f64 {
+    fn push(&mut self, v: f64, residual: f64) -> f64 {
         const WINDOW: usize = 5;
+        const SETTLING_TIME: f64 = 1000.0;
         self.0.push(v);
         if self.0.len() < WINDOW {
             return f64::INFINITY;
@@ -77,7 +81,7 @@ impl Settling {
         let tail = &self.0[self.0.len() - WINDOW..];
         let (lo, hi) =
             tail.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &v| (l.min(v), h.max(v)));
-        (hi - lo) / v.abs().max(1e-300)
+        ((hi - lo) / v.abs().max(1e-300)).max(SETTLING_TIME * residual)
     }
 }
 
@@ -116,7 +120,8 @@ const MAX_STEP: f64 = 1.5;
 const MIN_STEP: f64 = 0.03;
 
 impl<T: Real> Session<T> {
-    /// Starts with `shape` in the flow described by `setup`.
+    /// Starts with `shape` in the flow described by `setup`. If the setup is
+    /// mirrored, the shape must come from [`Shape::mirrored`] at its centre line.
     ///
     /// # Errors
     /// If the shape does not fit the lattice.
@@ -131,7 +136,7 @@ impl<T: Real> Session<T> {
         Ok(Self {
             adjoint,
             diameter: shape.equivalent_diameter(),
-            descent: Descent::new(&shape, constraint),
+            descent: Descent::new(&shape, constraint, setup.mirror.then(|| setup.centre_line())),
             start_area: shape.area(),
             gradient: vec![[0.0; 2]; shape.len()],
             shape,
@@ -205,7 +210,7 @@ impl<T: Real> Session<T> {
         let r = self.flow.advance(&mut self.acc);
         self.spent += BATCH;
         let [drag, lift] = self.flow.force();
-        let spread = self.settling.push(drag);
+        let error = self.settling.push(drag, r);
         if !r.is_finite() || self.spent >= self.tol.max_steps {
             if self.trial.is_some() && !self.wrapping {
                 self.reject();
@@ -214,7 +219,7 @@ impl<T: Real> Session<T> {
             }
             return;
         }
-        if spread > self.flow_target() {
+        if error > self.flow_target() {
             return;
         }
         let drag = self.flow.coefficient(drag, self.diameter);
@@ -259,12 +264,12 @@ impl<T: Real> Session<T> {
         let g = self.adjoint.gradient(&self.flow);
         // Watch the response to a fixed, generic motion of the outline.
         let probe: f64 = g.iter().map(|g| g[0] * g[0] + g[1] * g[1]).sum::<f64>().sqrt();
-        let spread = self.settling.push(probe);
+        let error = self.settling.push(probe, r);
         if !r.is_finite() {
             self.phase = Phase::Unsteady;
             return;
         }
-        if spread > self.tol.adjoint && self.spent < self.tol.max_steps {
+        if error > self.tol.adjoint && self.spent < self.tol.max_steps {
             return;
         }
         let k = self.flow.coefficient(1.0, self.diameter);

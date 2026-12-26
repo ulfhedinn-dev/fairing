@@ -32,6 +32,12 @@ pub struct Setup {
     pub stokes: bool,
     /// Inflow and side walls.
     pub tunnel: Tunnel,
+    /// Hold the flow symmetric about the centre line. The shape must be too.
+    ///
+    /// Past a Reynolds number of about 50 the steady wake of a blunt body is
+    /// unstable, but only to motions that break this symmetry. Holding it keeps
+    /// the steady solution within reach.
+    pub mirror: bool,
 }
 
 impl Setup {
@@ -43,7 +49,13 @@ impl Setup {
     pub fn at_reynolds(grid: Grid, d: f64, re: f64, max_speed: f64, tunnel: Tunnel) -> Self {
         const MAX_VISCOSITY: f64 = 0.4;
         let speed = max_speed.min(re * MAX_VISCOSITY / d);
-        Self { grid, speed, viscosity: speed * d / re, stokes: false, tunnel }
+        Self { grid, speed, viscosity: speed * d / re, stokes: false, tunnel, mirror: false }
+    }
+
+    /// The height of the centre line.
+    #[must_use]
+    pub fn centre_line(&self) -> f64 {
+        0.5 * (self.grid.ny as f64 - 1.0)
     }
 
     /// Inflow speed at height `y`.
@@ -147,6 +159,25 @@ pub fn unpack<T: Real>(grid: Grid, packed: &[T], s: &mut [T]) {
         for y in 0..grid.ny {
             let row = grid.at(0, y);
             plane[row..row + grid.nx].copy_from_slice(rows.next().expect("one row per line"));
+        }
+    }
+}
+
+/// Replaces a packed state by the mean of itself and its mirror image.
+pub(crate) fn symmetrise<T: Real>(grid: Grid, s: &mut [T]) {
+    /// The direction each one turns into when up and down are swapped.
+    const FLIP: [usize; Q] = [0, 1, 4, 3, 2, 8, 7, 6, 5];
+    let (nx, ny) = (grid.nx, grid.ny);
+    let half = T::of(0.5);
+    for (i, &j) in FLIP.iter().enumerate() {
+        for y in 0..ny / 2 {
+            let a = (i * ny + y) * nx;
+            let b = (j * ny + ny - 1 - y) * nx;
+            for x in 0..nx {
+                let mean = half * (s[a + x] + s[b + x]);
+                s[a + x] = mean;
+                s[b + x] = mean;
+            }
         }
     }
 }
@@ -411,6 +442,9 @@ impl<T: Real> Flow<T> {
         let r = self.residual();
         let mut after = pack(self.setup.grid, &self.g);
         acc.improve(&before, &mut after);
+        if self.setup.mirror {
+            symmetrise(self.setup.grid, &mut after);
+        }
         unpack(self.setup.grid, &after, &mut self.g);
         r
     }

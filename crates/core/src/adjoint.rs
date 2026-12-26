@@ -15,7 +15,7 @@
 //! differences of the solver to rounding error.
 
 use crate::accel::Anderson;
-use crate::flow::{BATCH, DEPTH, Flow, pack, sweep, unpack};
+use crate::flow::{BATCH, DEPTH, Flow, pack, sweep, symmetrise, unpack};
 use crate::lattice::{E, OPP, Q, W, collide_adjoint, moments};
 use crate::real::Real;
 use crate::shape::P2;
@@ -213,6 +213,9 @@ impl<T: Real> Adjoint<T> {
         let r = self.residual(flow);
         let mut after = pack(grid, &self.nu);
         acc.improve(&before, &mut after);
+        if flow.setup.mirror {
+            symmetrise(grid, &mut after);
+        }
         unpack(grid, &after, &mut self.nu);
         r
     }
