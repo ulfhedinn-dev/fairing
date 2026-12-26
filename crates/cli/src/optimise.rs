@@ -51,7 +51,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
-fn outline(name: &str) -> Result<Shape, String> {
+pub fn outline(name: &str) -> Result<Shape, String> {
     let rectangle = |w: f64, h: f64| Shape::new(vec![[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]);
     match name {
         "circle" => Ok(Shape::circle([0.0, 0.0], 1.0, 400)),
@@ -68,7 +68,11 @@ pub fn place(shape: &Shape, grid: Grid, d: f64, mirror: bool) -> Result<Shape, S
     let c = s.centroid();
     let s = s.moved([0.376 * grid.nx as f64 - c[0], line - c[1]]);
     let n = 200;
-    if mirror { s.mirrored(line, n).ok_or("the shape misses the centre line".into()) } else { Ok(s.resampled(n)) }
+    if mirror {
+        s.mirrored(line, n).ok_or("the shape misses the centre line".into())
+    } else {
+        Ok(s.resampled(n))
+    }
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -106,11 +110,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
         s.improve();
         s.settle();
     }
-    println!("{}", match s.phase {
-        Phase::Optimal => "No small, smooth change cuts the drag further.",
-        Phase::Unsteady => "The flow does not settle at this Reynolds number.",
-        _ => "Stopped at the step limit.",
-    });
+    println!(
+        "{}",
+        match s.phase {
+            Phase::Optimal => "No small, smooth change cuts the drag further.",
+            Phase::Unsteady => "The flow does not settle at this Reynolds number.",
+            _ => "Stopped at the step limit.",
+        }
+    );
     std::fs::write(&o.out, svg(&s.shape, &start, d)).map_err(|e| format!("{}: {e}", o.out))?;
     println!("Wrote {}", o.out);
     Ok(())
