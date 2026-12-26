@@ -25,10 +25,9 @@ const CASES: &[Case] = &[
     ("channel cylinder, 10 cells", true, || channel_cylinder(10)),
     ("channel cylinder, 20 cells", true, || channel_cylinder(20)),
     ("channel cylinder, 40 cells", false, || channel_cylinder(40)),
-    ("open cylinder", false, open_cylinder),
     ("stokes, coarse", true, || stokes(0.1, 14.0)),
     ("stokes, fine", false, || stokes(0.05, 20.0)),
-    ("open optimum", false, open_optimum),
+    ("open flow", false, open_flow),
     ("same answer", true, same_answer),
 ];
 
@@ -167,37 +166,76 @@ fn channel_cylinder(cells: usize) -> Vec<Row> {
     vec![row("drag", 5.579_535_233_84, drag), row("lift", 0.010_618_948_146, lift)]
 }
 
-/// Re 40 in a tunnel `height` diameters high, symmetric about the centre line.
-fn open_setup(d: f64, height: usize) -> Setup {
+/// A tunnel `height` diameters high, symmetric about the centre line.
+fn open_setup(d: f64, height: usize, reynolds: f64) -> Setup {
     let grid = Grid { nx: 50 * d as usize, ny: height * d as usize };
-    let mut setup = Setup::at_reynolds(grid, d, 40.0, 0.1, Tunnel::Moving);
+    let mut setup = Setup::at_reynolds(grid, d, reynolds, 0.1, Tunnel::Moving);
     setup.mirror = true;
     setup
 }
 
-/// Drag of an ellipse with the area of a circle of diameter `d`.
-fn ellipse_drag(setup: Setup, d: f64, aspect: f64) -> f64 {
-    let b = 0.5 * d / aspect.sqrt();
-    let centre = [0.36 * setup.grid.nx as f64 + 0.3, setup.centre_line()];
-    let body = Shape::ellipse(centre, b * aspect, b, 500);
-    let mut flow = Flow::<f32>::new(setup, &body).expect("fits");
-    flow.converge(3e-8, 100_000);
-    flow.coefficient(flow.force()[0], d)
+/// Where a body sits in the tunnels of `open_setup`.
+fn open_centre(setup: &Setup) -> [f64; 2] {
+    [0.36 * setup.grid.nx as f64 + 0.3, setup.centre_line()]
 }
 
-/// A cylinder far from any wall, Re 40. The walls still matter at 48 diameters,
-/// so the drag is extrapolated from two tunnels, linearly in the blockage.
-fn open_cylinder() -> Vec<Row> {
+/// Drag of a body of diameter `d` around the origin with the walls taken away.
+/// They still matter at 48 diameters, so the drag is extrapolated from two
+/// tunnels, linearly in the blockage.
+fn open_drag(body: &Shape, d: f64, reynolds: f64) -> f64 {
+    let run = |height| {
+        let setup = open_setup(d, height, reynolds);
+        let mut flow = Flow::<f32>::new(setup, &body.moved(open_centre(&setup))).expect("fits");
+        flow.converge(3e-8, 100_000);
+        flow.coefficient(flow.force()[0], d)
+    };
+    let (near, far) = std::thread::scope(|s| {
+        let near = s.spawn(|| run(24));
+        let far = run(48);
+        (near.join().expect("a flow that settles"), far)
+    });
+    2.0 * far - near
+}
+
+/// Bodies far from any wall at Re 40, against print and against the second
+/// solver in `studies/chen2021`, which shares no code with this one.
+fn open_flow() -> Vec<Row> {
     let d = 14.0;
-    let [near, far] = [24, 48].map(|h| ellipse_drag(open_setup(d, h), d, 1.0));
-    eprintln!("open cylinder: walls at 24 d {near:.4}, at 48 d {far:.4}");
-    let row = |source, expected| Row {
-        what: "Cylinder in open flow, Re 40: drag".into(),
+    let ellipse = |aspect: f64| {
+        let b = 0.5 * d / aspect.sqrt();
+        Shape::ellipse([0.0, 0.0], b * aspect, b, 500)
+    };
+    let setup = open_setup(d, 24, 40.0);
+    let c = open_centre(&setup);
+    let start = ellipse(1.0).moved(c).mirrored(c[1], 200).expect("on the centre line");
+    let mut s =
+        Session::<f32>::new(setup, start, Constraint::Area, Tolerances::default()).expect("fits");
+    assert_ne!(s.optimise(40), Phase::Unsteady);
+    let best = s.shape.moved([-c[0], -c[1]]);
+
+    let circle = open_drag(&ellipse(1.0), d, 40.0);
+    // Dennis and Young take the Reynolds number on the length and divide by the
+    // density, the speed squared and half the distance between the foci.
+    let thin = open_drag(&ellipse(5.0), d, 40.0 / f64::sqrt(5.0)) / f64::sqrt(5.0 - 0.2);
+    let row = |what: &str, source, expected, got| Row {
+        what: format!("Open flow, Re 40: {what}"),
         source,
         expected,
-        got: 2.0 * far - near,
+        got,
     };
-    vec![row("Fornberg 1980", 1.498), row("Dennis and Chang 1970", 1.522)]
+    let second = "Second solver, docs/chen2021.md";
+    vec![
+        row("circle, drag", "Fornberg 1980", 1.498, circle),
+        row("circle, drag", "Dennis and Chang 1970", 1.522, circle),
+        row("5:1 ellipse, Re on its length, drag", "Dennis and Young 2003", 0.789, thin),
+        row(
+            "3:1 ellipse, drag / circle",
+            second,
+            0.7708,
+            open_drag(&ellipse(3.0), d, 40.0) / circle,
+        ),
+        row("best shape, drag / circle", second, 0.7441, open_drag(&best, d, 40.0) / circle),
+    ]
 }
 
 /// Slow flow in a channel past a small body, before and after optimisation.
@@ -234,30 +272,6 @@ fn stokes(eps: f64, d: f64) -> Vec<Row> {
         row("circle, drag", theory(0.9157), first * scale),
         row("best shape, drag / circle", theory(0.7978) / theory(0.9157), last / first),
         row("best shape, height / length", 0.4025, (hi[1] - lo[1]) / (hi[0] - lo[0])),
-    ]
-}
-
-/// The best shape at Re 40 far from any wall, and a plain ellipse next to it.
-fn open_optimum() -> Vec<Row> {
-    let d = 14.0;
-    let setup = open_setup(d, 30);
-    let y = setup.centre_line();
-    let start = Shape::circle([0.36 * setup.grid.nx as f64 + 0.3, y], d / 2.0, 400);
-    let start = start.mirrored(y, 200).expect("on the centre line");
-    let mut s =
-        Session::<f32>::new(setup, start, Constraint::Area, Tolerances::default()).expect("fits");
-    let phase = s.optimise(40);
-    assert_ne!(phase, Phase::Unsteady);
-    let circle = s.history[0].drag;
-    let row = |what: &str, got| Row {
-        what: format!("Re 40, walls 30 diameters apart: {what}, drag / circle"),
-        source: "Best shape of Chen et al. 2021",
-        expected: 1.269 / 1.470,
-        got,
-    };
-    vec![
-        row("best shape", s.history[s.history.len() - 1].drag / circle),
-        row("plain 3:1 ellipse", ellipse_drag(setup, d, 3.0) / circle),
     ]
 }
 

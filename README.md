@@ -43,7 +43,7 @@ cargo run --release -p fairing-cli -- validate --quick
 ## Does it get the right answer?
 
 `fairing validate` printed this table, rows it does badly on included. The full run takes about
-a quarter of an hour on four cores. `--quick` takes about a minute.
+ten minutes on four cores. `--quick` takes about a minute.
 
 <!-- fairing validate -->
 | Quantity | Reference | Expected | Computed | Difference |
@@ -58,16 +58,17 @@ a quarter of an hour on four cores. `--quick` takes about a minute.
 | Cylinder in a channel, Re 20, 20 cells across: lift | Nabh 1998 (DFG 2D-1) | 0.010619 | 0.011128 | +4.79% |
 | Cylinder in a channel, Re 20, 40 cells across: drag | Nabh 1998 (DFG 2D-1) | 5.5795 | 5.5778 | -0.03% |
 | Cylinder in a channel, Re 20, 40 cells across: lift | Nabh 1998 (DFG 2D-1) | 0.010619 | 0.010839 | +2.07% |
-| Cylinder in open flow, Re 40: drag | Fornberg 1980 | 1.4980 | 1.5046 | +0.44% |
-| Cylinder in open flow, Re 40: drag | Dennis and Chang 1970 | 1.5220 | 1.5046 | -1.14% |
 | Creeping channel flow, radius 0.1 of half-width: circle, drag | Hinton and Dalwadi 2026, small bodies | 9.0609 | 8.8489 | -2.34% |
 | Creeping channel flow, radius 0.1 of half-width: best shape, drag / circle | Hinton and Dalwadi 2026, small bodies | 0.9216 | 0.9242 | +0.27% |
 | Creeping channel flow, radius 0.1 of half-width: best shape, height / length | Hinton and Dalwadi 2026, small bodies | 0.4025 | 0.3873 | -3.79% |
 | Creeping channel flow, radius 0.05 of half-width: circle, drag | Hinton and Dalwadi 2026, small bodies | 6.0414 | 6.0066 | -0.58% |
 | Creeping channel flow, radius 0.05 of half-width: best shape, drag / circle | Hinton and Dalwadi 2026, small bodies | 0.9464 | 0.9488 | +0.26% |
 | Creeping channel flow, radius 0.05 of half-width: best shape, height / length | Hinton and Dalwadi 2026, small bodies | 0.4025 | 0.4101 | +1.90% |
-| Re 40, walls 30 diameters apart: best shape, drag / circle | Best shape of Chen et al. 2021 | 0.8633 | 0.7355 | -14.80% |
-| Re 40, walls 30 diameters apart: plain 3:1 ellipse, drag / circle | Best shape of Chen et al. 2021 | 0.8633 | 0.7634 | -11.56% |
+| Open flow, Re 40: circle, drag | Fornberg 1980 | 1.4980 | 1.5046 | +0.44% |
+| Open flow, Re 40: circle, drag | Dennis and Chang 1970 | 1.5220 | 1.5046 | -1.14% |
+| Open flow, Re 40: 5:1 ellipse, Re on its length, drag | Dennis and Young 2003 | 0.7890 | 0.7954 | +0.81% |
+| Open flow, Re 40: 3:1 ellipse, drag / circle | Second solver, docs/chen2021.md | 0.7708 | 0.7734 | +0.34% |
+| Open flow, Re 40: best shape, drag / circle | Second solver, docs/chen2021.md | 0.7441 | 0.7443 | +0.02% |
 | Final drag at Re 40, starting from a square | Starting from a circle | 1.3220 | 1.3230 | +0.08% |
 | Final drag at Re 40, starting from a plate | Starting from a circle | 1.3220 | 1.3225 | +0.04% |
 | Final drag at Re 40, starting from a circle | Best of all ellipses | 1.3233 | 1.3220 | -0.10% |
@@ -79,17 +80,18 @@ How to read it:
 - **Cylinder in a channel** is the DFG 2D-1 benchmark of Schäfer and Turek, with Nabh's reference
   values. The lift is five hundred times smaller than the drag, so it shows errors that the drag
   hides. The page runs at 18 cells across, close to the middle pair of rows.
-- **Cylinder in open flow** is extrapolated from tunnels 24 and 48 diameters high, because the walls
-  still add 2% at 48.
 - **Creeping flow** compares with formulas from Hinton and Dalwadi, *Drag-minimising bodies in
   confined Stokes flows* (J. Fluid Mech. 1029, 2026). They hold for bodies that are small next to
   the channel, and the circle does get closer to them as it shrinks. The optimiser starts from a
   circle and is told nothing about the answer.
-- **The best shape at Re 40** has much less drag than the one in Chen, Cakal, Hu and Thuerey,
-  *Numerical investigation of minimum drag profiles in laminar flow using deep learning surrogates*
-  (J. Fluid Mech., 2021), who cut the drag by 14%. Here a plain 3:1 ellipse already does better than
-  that. Their paper mentions that Kim and Kim (1995) also found a slenderer shape with less drag. Why
-  the two differ is an open question here.
+- **Open flow** is extrapolated from tunnels 24 and 48 diameters high, because the walls still add
+  2% to the circle's drag at 48. The second solver is a separate program that shares no code or
+  method with Fairing, and its best shape comes from its own search.
+
+At Re 40 a paper from 2021 stops at 14% less drag than the circle, where Fairing finds 26%.
+[docs/chen2021.md](docs/chen2021.md) works out why: that search leaves out how the flow answers when
+the wall moves. Replaying its rule on the second solver lands on the paper's numbers, at a shape that
+is not a minimum.
 
 Drag barely changes near the best shape. At Re 40 on the page, every ellipse from 4.5:1 to 7:1 is
 within 1% of the best, so trust the drag figures more than the exact outline.

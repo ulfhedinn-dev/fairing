@@ -4,3 +4,4 @@
 /web/public/fairing.wasm
 /test-results
 /playwright-report
+__pycache__
