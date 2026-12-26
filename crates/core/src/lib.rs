@@ -5,18 +5,27 @@
 //! - [`cut`]: where a polygon crosses the lattice, and the derivative of that.
 //! - [`flow`]: the lattice Boltzmann solver.
 //! - [`adjoint`]: its discrete adjoint.
+//! - [`optimise`]: from gradient to a better shape, within constraints.
+//! - [`session`]: the whole loop, in slices.
+//! - [`accel`]: Anderson acceleration for both.
 
 #![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 
+pub mod accel;
 pub mod adjoint;
 pub mod cut;
 pub mod flow;
 pub mod lattice;
+pub mod optimise;
 pub mod real;
+pub mod session;
 pub mod shape;
 
+pub use accel::Anderson;
 pub use adjoint::Adjoint;
 pub use cut::{CutError, Grid};
 pub use flow::{Flow, Setup, Tunnel};
+pub use optimise::Constraint;
 pub use real::Real;
+pub use session::{Phase, Session, Tolerances};
 pub use shape::{P2, Shape};

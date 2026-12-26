@@ -14,14 +14,15 @@
 //! a discretisation of the continuous adjoint, so it agrees with finite
 //! differences of the solver to rounding error.
 
-use crate::flow::{Flow, sweep};
+use crate::accel::Anderson;
+use crate::flow::{BATCH, DEPTH, Flow, pack, sweep, unpack};
 use crate::lattice::{E, OPP, Q, W, collide_adjoint, moments};
 use crate::real::Real;
 use crate::shape::P2;
 
 /// Adjoint of a steady [`Flow`] for one weighted force `w.F`.
 pub struct Adjoint<T> {
-    nu: Vec<T>,
+    pub nu: Vec<T>,
     next: Vec<T>,
     ux: Vec<T>,
     uy: Vec<T>,
@@ -29,7 +30,7 @@ pub struct Adjoint<T> {
     /// Slots that boundary terms are added to and that no cell writes.
     clear: Vec<usize>,
     saved: Vec<T>,
-    prev_norm: Vec<T>,
+    last_v: Vec<T>,
     since_check: usize,
     /// Backward steps taken so far.
     pub steps: usize,
@@ -48,7 +49,7 @@ impl<T: Real> Adjoint<T> {
             weight,
             clear: Vec::new(),
             saved: Vec::new(),
-            prev_norm: vec![T::ZERO; n],
+            last_v: vec![T::ZERO; n],
             since_check: 0,
             steps: 0,
         };
@@ -137,7 +138,7 @@ impl<T: Real> Adjoint<T> {
             let b = beta();
             let (ux, uy) = (self.ux[l.cell], self.uy[l.cell]);
             let (ex, ey) = (T::of(f64::from(E[l.dir][0])), T::of(f64::from(E[l.dir][1])));
-            let k = b * T::of(2.0 * W[l.dir]) * flow.coef.nl;
+            let k = b * T::of(2.0 * W[l.dir]) * T::of(flow.setup.rates().inertia);
             let eu = T::of(9.0) * (ex * ux + ey * uy);
             let (mx, my) = (k * (eu * ex - T::of(3.0) * ux), k * (eu * ey - T::of(3.0) * uy));
             for j in 0..Q {
@@ -150,8 +151,8 @@ impl<T: Real> Adjoint<T> {
 
         let c = flow.coef;
         let hop = std::array::from_fn(|i| -grid.hop(i));
-        let (ux, uy) = (&self.ux[..n], &self.uy[..n]);
-        sweep(grid, &self.nu, &mut self.next, hop, |v, k| collide_adjoint(v, ux[k], uy[k], &c));
+        let aux = [&self.ux[..n], &self.uy[..n]];
+        sweep(grid, &self.nu, &mut self.next, hop, aux, |v, ux, uy| collide_adjoint(v, ux, uy, &c));
         for &s in flow.solid() {
             (0..Q).for_each(|i| self.next[i * n + s] = T::ZERO);
         }
@@ -177,7 +178,7 @@ impl<T: Real> Adjoint<T> {
                 let c = grid.at(x, y);
                 // The adjoint velocity along the flow stands in for the whole state.
                 let v = self.nu[n + c] - self.nu[3 * n + c];
-                let old = std::mem::replace(&mut self.prev_norm[c], v);
+                let old = std::mem::replace(&mut self.last_v[c], v);
                 diff += (v - old).f64().powi(2);
                 size += v.f64().powi(2);
             }
@@ -189,11 +190,10 @@ impl<T: Real> Adjoint<T> {
     /// Runs until [`Adjoint::residual`] falls below `tol`, or for `max_steps`.
     /// Returns whether it converged.
     pub fn converge(&mut self, flow: &Flow<T>, tol: f64, max_steps: usize) -> bool {
-        const BATCH: usize = 50;
+        let mut acc = Anderson::new(DEPTH);
         self.residual(flow);
         for _ in 0..max_steps.div_ceil(BATCH) {
-            self.run(flow, BATCH);
-            let r = self.residual(flow);
+            let r = self.advance(flow, &mut acc);
             if r < tol {
                 return true;
             }
@@ -202,6 +202,19 @@ impl<T: Real> Adjoint<T> {
             }
         }
         false
+    }
+
+    /// One accelerated batch of backward steps. Returns the residual.
+    pub fn advance(&mut self, flow: &Flow<T>, acc: &mut Anderson<T>) -> f64 {
+        let grid = flow.setup.grid;
+        let before = pack(grid, &self.nu);
+        self.residual(flow);
+        self.run(flow, BATCH);
+        let r = self.residual(flow);
+        let mut after = pack(grid, &self.nu);
+        acc.improve(&before, &mut after);
+        unpack(grid, &after, &mut self.nu);
+        r
     }
 
     /// Derivative of the weighted force with respect to every vertex.
@@ -230,13 +243,5 @@ impl<T: Real> Adjoint<T> {
         let h: [T; Q] = std::array::from_fn(|i| self.nu[i * n + c]);
         let (_, vx, vy) = moments(&h);
         [vx.f64(), vy.f64()]
-    }
-
-    pub(crate) fn state(&self) -> &[T] {
-        &self.nu
-    }
-
-    pub(crate) fn state_mut(&mut self) -> &mut [T] {
-        &mut self.nu
     }
 }

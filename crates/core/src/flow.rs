@@ -4,9 +4,10 @@
 //! patches the slots that boundary links will pull from, then pulls and
 //! collides every cell. A steady flow is a fixed point of that step.
 
+use crate::accel::Anderson;
 use crate::cut::{Cut, CutError, CutShape, Grid};
 use crate::lattice::{Coef, E, OPP, Q, Rates, W, collide, edot, moments};
-use crate::real::Real;
+use crate::real::{Real, Wide};
 use crate::shape::Shape;
 
 /// Speed profile of the incoming flow and of the side walls.
@@ -104,11 +105,11 @@ pub(crate) struct OutletLink {
 }
 
 /// Steady flow solver.
-pub struct Flow<T> {
+pub struct Flow<T: Real> {
     /// The setup this flow was built with.
     pub setup: Setup,
-    pub(crate) coef: Coef<T>,
-    pub(crate) g: Vec<T>,
+    pub(crate) coef: Coef<T::Wide>,
+    pub g: Vec<T>,
     next: Vec<T>,
     pub(crate) shape: CutShape,
     pub(crate) vertices: usize,
@@ -122,39 +123,68 @@ pub struct Flow<T> {
     pub steps: usize,
 }
 
+/// Time steps per accelerated batch.
+pub const BATCH: usize = 100;
+/// Past batches the acceleration remembers.
+pub const DEPTH: usize = 10;
+
+/// Copies the interior of a state out of storage.
+pub fn pack<T: Real>(grid: Grid, s: &[T]) -> Vec<T> {
+    let mut out = Vec::with_capacity(Q * grid.nx * grid.ny);
+    for plane in s.chunks_exact(grid.cells()) {
+        for y in 0..grid.ny {
+            let row = grid.at(0, y);
+            out.extend_from_slice(&plane[row..row + grid.nx]);
+        }
+    }
+    out
+}
+
+/// Copies a packed state back into storage.
+pub fn unpack<T: Real>(grid: Grid, packed: &[T], s: &mut [T]) {
+    let mut rows = packed.chunks_exact(grid.nx);
+    for plane in s.chunks_exact_mut(grid.cells()) {
+        for y in 0..grid.ny {
+            let row = grid.at(0, y);
+            plane[row..row + grid.nx].copy_from_slice(rows.next().expect("one row per line"));
+        }
+    }
+}
+
 /// Runs `kernel` on every interior cell. Cell `x` reads direction `i` from
-/// `x - hop[i]` in `src`.
+/// `x - hop[i]` in `src`. The kernel also gets the cell's value in each of `aux`.
+///
+/// Cells are processed a vector at a time. A row that is not a whole number of
+/// vectors long finishes with one that overlaps the previous one.
 #[inline(always)]
 pub(crate) fn sweep<T: Real>(
     grid: Grid,
     src: &[T],
     dst: &mut [T],
     hop: [isize; Q],
-    kernel: impl Fn(&[T; Q], usize) -> [T; Q],
+    aux: [&[T]; 2],
+    kernel: impl Fn(&[T::Wide; Q], T::Wide, T::Wide) -> [T::Wide; Q],
 ) {
-    let (n, nx) = (grid.cells(), grid.nx);
+    let (n, nx, wide) = (grid.cells(), grid.nx, T::Wide::N);
+    assert!(nx >= wide, "the lattice is narrower than one vector");
     for y in 0..grid.ny {
         let row = grid.at(0, y);
         let s: [&[T]; Q] = std::array::from_fn(|i| {
             let from = (i * n + row).wrapping_add_signed(-hop[i]);
             &src[from..from + nx]
         });
+        let a = aux.map(|a| &a[row..row + nx]);
         let mut rows = dst.chunks_exact_mut(n).map(|c| &mut c[row..row + nx]);
-        let d: [&mut [T]; Q] = std::array::from_fn(|_| rows.next().expect("nine directions"));
-        let [s0, s1, s2, s3, s4, s5, s6, s7, s8] = s.map(|r| &r[..nx]);
-        let [d0, d1, d2, d3, d4, d5, d6, d7, d8] = d.map(|r| &mut r[..nx]);
-        for k in 0..nx {
-            let h = [s0[k], s1[k], s2[k], s3[k], s4[k], s5[k], s6[k], s7[k], s8[k]];
-            let o = kernel(&h, row + k);
-            d0[k] = o[0];
-            d1[k] = o[1];
-            d2[k] = o[2];
-            d3[k] = o[3];
-            d4[k] = o[4];
-            d5[k] = o[5];
-            d6[k] = o[6];
-            d7[k] = o[7];
-            d8[k] = o[8];
+        let mut d: [&mut [T]; Q] = std::array::from_fn(|_| rows.next().expect("nine directions"));
+        let mut k = 0;
+        while k < nx {
+            let at = k.min(nx - wide);
+            let h = s.map(|r| T::Wide::load(&r[at..]));
+            let o = kernel(&h, T::Wide::load(&a[0][at..]), T::Wide::load(&a[1][at..]));
+            for (d, o) in d.iter_mut().zip(o) {
+                o.store(&mut d[at..]);
+            }
+            k += wide;
         }
     }
 }
@@ -307,7 +337,7 @@ impl<T: Real> Flow<T> {
         patches.clear();
         patches.extend(self.body.iter().map(|l| (l.slot, self.reflected(l))));
         patches.extend(self.walls.iter().map(|l| (l.slot, self.g[l.out] + l.gain)));
-        let nl = self.coef.nl;
+        let nl = T::of(self.setup.rates().inertia);
         patches.extend(self.outlet.iter().map(|l| {
             let (_, ux, uy) = moments(&self.cell_state(l.cell));
             let eu = T::of(f64::from(E[l.dir][0])) * ux + T::of(f64::from(E[l.dir][1])) * uy;
@@ -321,7 +351,8 @@ impl<T: Real> Flow<T> {
 
         let c = self.coef;
         let hop = std::array::from_fn(|i| grid.hop(i));
-        sweep(grid, &self.g, &mut self.next, hop, |h, _| collide(h, &c));
+        let unused = [&self.g[..n]; 2];
+        sweep(grid, &self.g, &mut self.next, hop, unused, |h, _, _| collide(h, &c));
         for &s in &self.shape.solid {
             (0..Q).for_each(|i| self.next[i * n + s] = T::ZERO);
         }
@@ -357,11 +388,10 @@ impl<T: Real> Flow<T> {
     /// Runs until [`Flow::residual`] falls below `tol`, or for `max_steps`.
     /// Returns whether it converged.
     pub fn converge(&mut self, tol: f64, max_steps: usize) -> bool {
-        const BATCH: usize = 50;
+        let mut acc = Anderson::new(DEPTH);
         self.residual();
         for _ in 0..max_steps.div_ceil(BATCH) {
-            self.run(BATCH);
-            let r = self.residual();
+            let r = self.advance(&mut acc);
             if r < tol {
                 return true;
             }
@@ -370,6 +400,19 @@ impl<T: Real> Flow<T> {
             }
         }
         false
+    }
+
+    /// One accelerated batch of time steps. Returns the residual before the
+    /// extrapolation, so it measures the flow and not the acceleration.
+    pub fn advance(&mut self, acc: &mut Anderson<T>) -> f64 {
+        let before = pack(self.setup.grid, &self.g);
+        self.residual();
+        self.run(BATCH);
+        let r = self.residual();
+        let mut after = pack(self.setup.grid, &self.g);
+        acc.improve(&before, &mut after);
+        unpack(self.setup.grid, &after, &mut self.g);
+        r
     }
 
     /// Force of the fluid on the shape, `[drag, lift]`, in lattice units.
@@ -408,13 +451,5 @@ impl<T: Real> Flow<T> {
     #[must_use]
     pub fn solid(&self) -> &[usize] {
         &self.shape.solid
-    }
-
-    pub(crate) fn state(&self) -> &[T] {
-        &self.g
-    }
-
-    pub(crate) fn state_mut(&mut self) -> &mut [T] {
-        &mut self.g
     }
 }

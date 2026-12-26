@@ -6,7 +6,7 @@
 //! whole update a quadratic polynomial, so the adjoint has no divisions in it
 //! and single precision loses very little.
 
-use crate::real::Real;
+use crate::real::Num;
 
 /// Number of discrete velocities.
 pub const Q: usize = 9;
@@ -63,12 +63,11 @@ impl Rates {
     }
 }
 
-/// `Rates` with every constant the kernels need, already in the working type.
+/// `Rates` with every constant the kernels need, in the kernel's number type.
 #[derive(Clone, Copy)]
 pub(crate) struct Coef<T> {
-    pub wp: T,
-    pub wm: T,
-    pub nl: T,
+    wp: T,
+    wm: T,
     w0: T,
     ws: T,
     wd: T,
@@ -81,29 +80,28 @@ pub(crate) struct Coef<T> {
     two: T,
 }
 
-impl<T: Real> Coef<T> {
+impl<T: Num> Coef<T> {
     pub fn new(r: Rates) -> Self {
         Self {
-            wp: T::of(r.plus),
-            wm: T::of(r.minus),
-            nl: T::of(r.inertia),
-            w0: T::of(W[0]),
-            ws: T::of(W[1]),
-            wd: T::of(W[5]),
-            half: T::of(0.5),
-            three: T::of(3.0),
-            k45: T::of(4.5 * r.inertia),
-            k15: T::of(1.5 * r.inertia),
-            k9: T::of(9.0 * r.inertia),
-            k3: T::of(3.0 * r.inertia),
-            two: T::of(2.0),
+            wp: T::splat(r.plus),
+            wm: T::splat(r.minus),
+            w0: T::splat(W[0]),
+            ws: T::splat(W[1]),
+            wd: T::splat(W[5]),
+            half: T::splat(0.5),
+            three: T::splat(3.0),
+            k45: T::splat(4.5 * r.inertia),
+            k15: T::splat(1.5 * r.inertia),
+            k9: T::splat(9.0 * r.inertia),
+            k3: T::splat(3.0 * r.inertia),
+            two: T::splat(2.0),
         }
     }
 }
 
 /// Density deviation and velocity of one cell.
 #[inline(always)]
-pub(crate) fn moments<T: Real>(h: &[T; Q]) -> (T, T, T) {
+pub(crate) fn moments<T: Num>(h: &[T; Q]) -> (T, T, T) {
     let rho = h[0] + h[1] + h[2] + h[3] + h[4] + h[5] + h[6] + h[7] + h[8];
     let ux = h[1] - h[3] + h[5] - h[6] - h[7] + h[8];
     let uy = h[2] - h[4] + h[5] + h[6] - h[7] - h[8];
@@ -112,7 +110,7 @@ pub(crate) fn moments<T: Real>(h: &[T; Q]) -> (T, T, T) {
 
 /// Two-relaxation-time collision of one cell.
 #[inline(always)]
-pub(crate) fn collide<T: Real>(h: &[T; Q], c: &Coef<T>) -> [T; Q] {
+pub(crate) fn collide<T: Num>(h: &[T; Q], c: &Coef<T>) -> [T; Q] {
     let (rho, ux, uy) = moments(h);
     let base = rho - c.k15 * (ux * ux + uy * uy);
     let pair = |a: T, b: T, w: T, eu: T| {
@@ -132,7 +130,7 @@ pub(crate) fn collide<T: Real>(h: &[T; Q], c: &Coef<T>) -> [T; Q] {
 
 /// Transpose of the Jacobian of [`collide`], taken at velocity `(ux, uy)`.
 #[inline(always)]
-pub(crate) fn collide_adjoint<T: Real>(v: &[T; Q], ux: T, uy: T, c: &Coef<T>) -> [T; Q] {
+pub(crate) fn collide_adjoint<T: Num>(v: &[T; Q], ux: T, uy: T, c: &Coef<T>) -> [T; Q] {
     let split = |a: T, b: T| (c.half * (a + b), c.half * (a - b));
     let (p1, m1) = split(v[1], v[3]);
     let (p2, m2) = split(v[2], v[4]);
