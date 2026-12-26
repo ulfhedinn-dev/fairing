@@ -86,6 +86,8 @@ impl Setup {
 /// A link to the shape, reduced to storage slots and weights.
 #[derive(Clone, Copy)]
 pub(crate) struct BodyLink<T> {
+    /// The fluid cell, which is also the slot of its rest population.
+    pub cell: usize,
     /// Population heading for the wall.
     pub out: usize,
     /// Population leaving the wall at the same cell.
@@ -129,6 +131,7 @@ pub struct Flow<T: Real> {
     pub(crate) walls: Vec<WallLink<T>>,
     pub(crate) outlet: Vec<OutletLink>,
     patches: Vec<(usize, T)>,
+    topups: Vec<(usize, T)>,
     last_u: Vec<[T; 2]>,
     since_check: usize,
     /// Time steps taken so far.
@@ -258,6 +261,7 @@ impl<T: Real> Flow<T> {
             walls: Vec::new(),
             outlet: Vec::new(),
             patches: Vec::new(),
+            topups: Vec::new(),
             last_u: vec![[T::ZERO; 2]; n],
             since_check: 0,
             steps: 0,
@@ -339,6 +343,7 @@ impl<T: Real> Flow<T> {
         let n = grid.cells();
         let far = if c.behind { grid.step(c.cell, OPP[c.dir]) } else { c.cell };
         BodyLink {
+            cell: c.cell,
             out: c.dir * n + c.cell,
             back: OPP[c.dir] * n + c.cell,
             far: c.dir * n + far,
@@ -365,7 +370,14 @@ impl<T: Real> Flow<T> {
         let n = grid.cells();
         // All patches are computed from the clean state before any is written.
         let mut patches = std::mem::take(&mut self.patches);
+        let mut topups = std::mem::take(&mut self.topups);
         patches.clear();
+        topups.clear();
+        // Interpolating at the wall loses or gains a little mass. Putting the
+        // difference back into the cell's rest population closes the leak, which
+        // matters: without this the drag of a flat-fronted body changes by
+        // several percent as it moves across a cell.
+        topups.extend(self.body.iter().map(|l| (l.cell, self.g[l.out] - self.reflected(l))));
         patches.extend(self.body.iter().map(|l| (l.slot, self.reflected(l))));
         patches.extend(self.walls.iter().map(|l| (l.slot, self.g[l.out] + l.gain)));
         let nl = T::of(self.setup.rates().inertia);
@@ -378,6 +390,10 @@ impl<T: Real> Flow<T> {
         for &(slot, v) in &patches {
             self.g[slot] = v;
         }
+        for &(cell, v) in &topups {
+            self.g[cell] += v;
+        }
+        self.topups = topups;
         self.patches = patches;
 
         let c = self.coef;

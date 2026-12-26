@@ -167,24 +167,36 @@ fn channel_cylinder(cells: usize) -> Vec<Row> {
     vec![row("drag", 5.579_535_233_84, drag), row("lift", 0.010_618_948_146, lift)]
 }
 
-/// A cylinder far from any wall, Re 40.
-fn open_cylinder() -> Vec<Row> {
-    let d = 16.0;
-    let grid = Grid { nx: 960, ny: 768 };
-    let mut setup = Setup::at_reynolds(grid, d, 40.0, 0.08, Tunnel::Moving);
+/// Re 40 in a tunnel `height` diameters high, symmetric about the centre line.
+fn open_setup(d: f64, height: usize) -> Setup {
+    let grid = Grid { nx: 50 * d as usize, ny: height * d as usize };
+    let mut setup = Setup::at_reynolds(grid, d, 40.0, 0.1, Tunnel::Moving);
     setup.mirror = true;
-    let body = Shape::circle([320.3, setup.centre_line()], d / 2.0, 400);
+    setup
+}
+
+/// Drag of an ellipse with the area of a circle of diameter `d`.
+fn ellipse_drag(setup: Setup, d: f64, aspect: f64) -> f64 {
+    let b = 0.5 * d / aspect.sqrt();
+    let centre = [0.36 * setup.grid.nx as f64 + 0.3, setup.centre_line()];
+    let body = Shape::ellipse(centre, b * aspect, b, 500);
     let mut flow = Flow::<f32>::new(setup, &body).expect("fits");
-    flow.converge(2e-8, 120_000);
-    let drag = flow.coefficient(flow.force()[0], d);
+    flow.converge(3e-8, 100_000);
+    flow.coefficient(flow.force()[0], d)
+}
+
+/// A cylinder far from any wall, Re 40. The walls still matter at 48 diameters,
+/// so the drag is extrapolated from two tunnels, linearly in the blockage.
+fn open_cylinder() -> Vec<Row> {
+    let d = 14.0;
+    let [near, far] = [24, 48].map(|h| ellipse_drag(open_setup(d, h), d, 1.0));
+    eprintln!("open cylinder: walls at 24 d {near:.4}, at 48 d {far:.4}");
     let row = |source, expected| Row {
-        what: "Cylinder, Re 40, walls 48 diameters apart: drag".into(),
+        what: "Cylinder in open flow, Re 40: drag".into(),
         source,
         expected,
-        got: drag,
+        got: 2.0 * far - near,
     };
-    let pressure = flow.coefficient(flow.pressure_force(&body)[0], d);
-    eprintln!("open cylinder: drag {drag:.4}, of which pressure {pressure:.4}");
     vec![row("Fornberg 1980", 1.498), row("Dennis and Chang 1970", 1.522)]
 }
 
@@ -204,7 +216,7 @@ fn stokes(eps: f64, d: f64) -> Vec<Row> {
     };
     let start = Shape::circle([0.5 * grid.nx as f64 + 0.3, setup.centre_line()], d / 2.0, 400);
     let start = start.mirrored(setup.centre_line(), 200).expect("on the centre line");
-    let tol = Tolerances { flow: 1e-5, adjoint: 1e-3, max_steps: 150_000, gain: 2e-4 };
+    let tol = Tolerances { flow: 2e-5, adjoint: 2e-3, max_steps: 150_000, gain: 2e-4 };
     let mut s = Session::<f32>::new(setup, start, Constraint::Area, tol).expect("fits");
     s.optimise(40);
     // Drag over viscosity times peak speed, as the theory scales it.
@@ -214,7 +226,7 @@ fn stokes(eps: f64, d: f64) -> Vec<Row> {
     let (lo, hi) = s.shape.bounds();
     let row = |what: &str, expected, got| Row {
         what: format!("Creeping channel flow, radius {eps} of half-width: {what}"),
-        source: "Small-body asymptotics (see below)",
+        source: "Hinton and Dalwadi 2026, small bodies",
         expected,
         got,
     };
@@ -225,24 +237,28 @@ fn stokes(eps: f64, d: f64) -> Vec<Row> {
     ]
 }
 
-/// The best shape at Re 40 far from any wall.
+/// The best shape at Re 40 far from any wall, and a plain ellipse next to it.
 fn open_optimum() -> Vec<Row> {
-    let d = 16.0;
-    let grid = Grid { nx: 720, ny: 512 };
-    let mut setup = Setup::at_reynolds(grid, d, 40.0, 0.1, Tunnel::Moving);
-    setup.mirror = true;
+    let d = 14.0;
+    let setup = open_setup(d, 30);
     let y = setup.centre_line();
-    let start = Shape::circle([240.3, y], d / 2.0, 400).mirrored(y, 200).expect("centred");
+    let start = Shape::circle([0.36 * setup.grid.nx as f64 + 0.3, y], d / 2.0, 400);
+    let start = start.mirrored(y, 200).expect("on the centre line");
     let mut s =
         Session::<f32>::new(setup, start, Constraint::Area, Tolerances::default()).expect("fits");
-    let phase = s.optimise(30);
+    let phase = s.optimise(40);
     assert_ne!(phase, Phase::Unsteady);
-    vec![Row {
-        what: "Best shape, Re 40, walls 32 diameters apart: drag / circle".into(),
-        source: "Chen, Cakal, Hu, Thuerey 2021",
+    let circle = s.history[0].drag;
+    let row = |what: &str, got| Row {
+        what: format!("Re 40, walls 30 diameters apart: {what}, drag / circle"),
+        source: "Best shape of Chen et al. 2021",
         expected: 1.269 / 1.470,
-        got: s.history[s.history.len() - 1].drag / s.history[0].drag,
-    }]
+        got,
+    };
+    vec![
+        row("best shape", s.history[s.history.len() - 1].drag / circle),
+        row("plain 3:1 ellipse", ellipse_drag(setup, d, 3.0) / circle),
+    ]
 }
 
 /// Different starting shapes should end at the same drag.
@@ -265,5 +281,25 @@ fn same_answer() -> Vec<Row> {
         expected: circle,
         got: finish(name),
     };
-    vec![row("square"), row("plate")]
+    let ellipse = [4.5, 5.0, 5.5, 6.0, 6.5]
+        .map(|aspect| {
+            let b = 0.5 * d / f64::sqrt(aspect);
+            let centre = [0.376 * grid.nx as f64, setup.centre_line()];
+            let body = Shape::ellipse(centre, b * aspect, b, 500);
+            let mut flow = Flow::<f32>::new(setup, &body).expect("fits");
+            flow.converge(3e-8, 60_000);
+            flow.coefficient(flow.force()[0], d)
+        })
+        .into_iter()
+        .fold(f64::INFINITY, f64::min);
+    vec![
+        row("square"),
+        row("plate"),
+        Row {
+            what: "Final drag at Re 40, starting from a circle".into(),
+            source: "Best of all ellipses",
+            expected: ellipse,
+            got: circle,
+        },
+    ]
 }

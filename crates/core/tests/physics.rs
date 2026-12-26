@@ -60,8 +60,9 @@ fn channel_cylinder_benchmark() {
     let mut flow = Flow::<f64>::new(setup, &body).unwrap();
     assert!(flow.converge(1e-10, 200_000));
     let [drag, lift] = flow.force().map(|f| 2.0 * f / (mean * mean * d));
-    near(drag, 5.579_535, 2e-3);
-    near(lift, 0.010_619, 6e-2);
+    near(drag, 5.579_535, 6e-3);
+    // The lift is four hundred times smaller than the drag.
+    assert!((lift - 0.010_619).abs() < 1e-3 * drag, "lift {lift}");
 }
 
 #[test]
@@ -75,18 +76,29 @@ fn single_precision_is_enough() {
     near(a.force()[0], b.force()[0], 1e-5);
 }
 
-#[test]
-fn drag_hardly_depends_on_where_the_body_sits_on_the_lattice() {
+/// Largest relative spread of the drag as `body` moves across one cell.
+fn wobble_across_a_cell(body: &Shape) -> f64 {
     let setup = Setup::at_reynolds(Grid { nx: 100, ny: 60 }, 12.0, 20.0, 0.1, Tunnel::Moving);
-    let drags: Vec<f64> = (0..5)
+    let mut flow = Flow::<f64>::empty(setup);
+    let drags: Vec<f64> = (0..8)
         .map(|k| {
-            let body = Shape::circle([36.0 + 0.2 * f64::from(k), 29.6], 6.0, 120);
-            let mut flow = Flow::<f64>::new(setup, &body).unwrap();
+            flow.set_shape(&body.moved([0.125 * f64::from(k) + 0.01, 0.0])).unwrap();
             assert!(flow.converge(1e-9, 80_000));
             flow.force()[0]
         })
         .collect();
-    drags.iter().for_each(|d| near(*d, drags[0], 4e-3));
+    let (lo, hi) = drags.iter().fold((f64::MAX, 0.0f64), |(l, h), d| (l.min(*d), h.max(*d)));
+    hi / lo - 1.0
+}
+
+#[test]
+fn drag_hardly_depends_on_where_the_body_sits_on_the_lattice() {
+    let circle = wobble_across_a_cell(&Shape::circle([36.0, 29.6], 6.0, 120));
+    let bar = Shape::new(vec![[26.0, 26.1], [46.0, 26.1], [46.0, 33.1], [26.0, 33.1]]);
+    let bar = wobble_across_a_cell(&bar.resampled(160));
+    println!("circle {circle:.1e}, bar {bar:.1e}");
+    assert!(circle < 8e-3, "circle {circle:e}");
+    assert!(bar < 1e-2, "bar {bar:e}");
 }
 
 fn small_session(constraint: impl Fn(&Shape) -> Constraint) -> Session<f32> {

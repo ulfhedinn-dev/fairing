@@ -106,7 +106,11 @@ impl<T: Real> Adjoint<T> {
             self.nu[s] = T::ZERO;
         }
         for (l, c) in flow.body.iter().zip(flow.cuts()) {
-            saved.push(self.nu[l.back] + force(c.dir));
+            // What comes back also counts against the cell's rest population.
+            saved.push(self.nu[l.back] + force(c.dir) - self.nu[l.cell]);
+        }
+        for l in &flow.body {
+            saved.push(self.nu[l.cell]);
         }
         for l in &flow.walls {
             saved.push(self.nu[Self::source(flow, l.slot)]);
@@ -131,6 +135,9 @@ impl<T: Real> Adjoint<T> {
             self.nu[Self::source(flow, l.out)] += b * l.near_w + force(c.dir);
             self.nu[Self::source(flow, l.back)] += b * l.near_w;
             self.nu[Self::source(flow, l.far)] += b * l.far_w;
+        }
+        for l in &flow.body {
+            self.nu[Self::source(flow, l.out)] += beta();
         }
         for l in &flow.walls {
             self.nu[Self::source(flow, l.out)] += beta();
@@ -227,7 +234,7 @@ impl<T: Real> Adjoint<T> {
         let mut out = vec![[0.0; 2]; flow.vertices];
         for (l, c) in flow.body.iter().zip(flow.cuts()) {
             let push = E[c.dir][0] as f64 * self.weight[0] + E[c.dir][1] as f64 * self.weight[1];
-            let beta = self.nu[l.back].f64() + push;
+            let beta = self.nu[l.back].f64() + push - self.nu[l.cell].f64();
             let (near, far) = ((flow.g[l.out] + flow.g[l.back]).f64(), flow.g[l.far].f64());
             let dq = beta * (near - 2.0 * far) / (1.0 + c.q).powi(2);
             let next = (c.edge + 1) % flow.vertices;

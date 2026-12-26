@@ -33,7 +33,22 @@ single-formula rule of Yu, Mei, Luo and Shyy (2003):
 
 $$h_{\bar\imath}(x_f,t{+}1)=\frac{q\left[\tilde h_i(x_f)+\tilde h_{\bar\imath}(x_f)\right]+(1-q)\,\tilde h_i(x_f-e_i)}{1+q}.$$
 
-It has no case split at $q=\tfrac12$, so it is smooth in $q$. A link can be cut from
+Interpolating like this loses or gains a little mass at every link. Each wall cell gets
+the difference back in its rest population, which closes the leak. This matters most to
+the optimiser. The drag of a body should not depend on where it sits within a cell, and
+any dependence is noise that can stop the search early. Moving bodies 14 cells across
+through one cell at a Reynolds number of 30 gives:
+
+| Spread of the drag | Without | With |
+| --- | ---: | ---: |
+| Slender ellipse, 5:1 | 1.0% | 0.15% |
+| Bar along the flow | 1.5% | 0.7% |
+| Plate across the flow | 6.8% | 3.4% |
+| Circle | 0.2% | 0.4% |
+
+With it, the search at a Reynolds number of 90 ends 1% lower than it used to.
+
+The rule has no case split at $q=\tfrac12$, so it is smooth in $q$. A link can be cut from
 both sides, which is how a tail thinner than a cell still blocks the flow.
 
 Along a link family with level sets $\varphi$ and coordinate $\psi$, an edge $ab$
@@ -46,8 +61,9 @@ So the shape reaches the flow only through the numbers $q$, and their derivative
 exact.
 
 The one thing that is not smooth is a cell changing sides as the wall sweeps over it.
-The drag then jumps by about one part in ten thousand. The gradient is exact between
-such events, and the line search copes with the jumps.
+The drag then jumps a little: a few parts in ten thousand for a round body, more when a
+flat side takes a whole row with it. The gradient is exact between such events, and the
+line search copes with the jumps.
 
 ## The adjoint (`adjoint.rs`)
 
@@ -107,7 +123,7 @@ steps do.
 **Steps.** A step is kept if the drag goes down. The next is then 1.3 times longer.
 Otherwise it is tried again at 0.4 times the length. The search ends when steps get
 shorter than a few hundredths of a cell, or when a whole-cell step promises less than
-0.1%.
+0.02%.
 
 ## References
 

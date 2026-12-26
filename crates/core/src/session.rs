@@ -44,7 +44,7 @@ pub struct Tolerances {
 
 impl Default for Tolerances {
     fn default() -> Self {
-        Self { flow: 5e-4, adjoint: 5e-3, max_steps: 60_000, gain: 1e-3 }
+        Self { flow: 5e-4, adjoint: 5e-3, max_steps: 60_000, gain: 2e-4 }
     }
 }
 
