@@ -157,7 +157,6 @@ impl Descent {
     /// displacement cannot fold a sharp corner over itself. Also returns the
     /// largest velocity there would be without the linearised constraints.
     fn solve(&self, shape: &Shape, normals: &[P2], grad: &[P2], held: &[bool]) -> (Vec<P2>, f64) {
-        let n = shape.len();
         let filter = Filter::new(shape, self.smoothing, held);
         let inverse = |rhs: &[P2]| filter.apply(rhs);
         let minus: Vec<P2> = grad.iter().map(|g| [-g[0], -g[1]]).collect();

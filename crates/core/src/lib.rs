@@ -7,12 +7,14 @@
 //! - [`adjoint`]: its discrete adjoint.
 //! - [`optimise`]: from gradient to a better shape, within constraints.
 //! - [`session`]: the whole loop, in slices.
+//! - [`check`]: a finite-difference check of the gradient.
 //! - [`accel`]: Anderson acceleration for both.
 
 #![allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 
 pub mod accel;
 pub mod adjoint;
+pub mod check;
 pub mod cut;
 pub mod flow;
 pub mod lattice;
@@ -24,6 +26,7 @@ pub mod shape;
 
 pub use accel::Anderson;
 pub use adjoint::Adjoint;
+pub use check::GradientCheck;
 pub use cut::{CutError, Grid};
 pub use flow::{Flow, Setup, Tunnel};
 pub use optimise::Constraint;

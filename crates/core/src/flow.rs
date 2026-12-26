@@ -121,7 +121,7 @@ pub struct Flow<T: Real> {
     /// The setup this flow was built with.
     pub setup: Setup,
     pub(crate) coef: Coef<T::Wide>,
-    pub g: Vec<T>,
+    pub(crate) g: Vec<T>,
     next: Vec<T>,
     pub(crate) shape: CutShape,
     pub(crate) vertices: usize,
@@ -141,7 +141,7 @@ pub const BATCH: usize = 100;
 pub const DEPTH: usize = 10;
 
 /// Copies the interior of a state out of storage.
-pub fn pack<T: Real>(grid: Grid, s: &[T]) -> Vec<T> {
+pub(crate) fn pack<T: Real>(grid: Grid, s: &[T]) -> Vec<T> {
     let mut out = Vec::with_capacity(Q * grid.nx * grid.ny);
     for plane in s.chunks_exact(grid.cells()) {
         for y in 0..grid.ny {
@@ -153,7 +153,7 @@ pub fn pack<T: Real>(grid: Grid, s: &[T]) -> Vec<T> {
 }
 
 /// Copies a packed state back into storage.
-pub fn unpack<T: Real>(grid: Grid, packed: &[T], s: &mut [T]) {
+pub(crate) fn unpack<T: Real>(grid: Grid, packed: &[T], s: &mut [T]) {
     let mut rows = packed.chunks_exact(grid.nx);
     for plane in s.chunks_exact_mut(grid.cells()) {
         for y in 0..grid.ny {
@@ -485,5 +485,13 @@ impl<T: Real> Flow<T> {
     #[must_use]
     pub fn solid(&self) -> &[usize] {
         &self.shape.solid
+    }
+
+    /// The same flow in double precision.
+    pub(crate) fn widen(&self) -> Flow<f64> {
+        let mut wide = Flow::<f64>::empty(self.setup);
+        wide.g = self.g.iter().map(|v| v.f64()).collect();
+        wide.place(self.shape.clone(), self.vertices);
+        wide
     }
 }

@@ -22,7 +22,7 @@ use crate::shape::P2;
 
 /// Adjoint of a steady [`Flow`] for one weighted force `w.F`.
 pub struct Adjoint<T> {
-    pub nu: Vec<T>,
+    nu: Vec<T>,
     next: Vec<T>,
     ux: Vec<T>,
     uy: Vec<T>,
@@ -246,5 +246,13 @@ impl<T: Real> Adjoint<T> {
         let h: [T; Q] = std::array::from_fn(|i| self.nu[i * n + c]);
         let (_, vx, vy) = moments(&h);
         [vx.f64(), vy.f64()]
+    }
+
+    /// The same multiplier in double precision, for the matching wide flow.
+    pub(crate) fn widen(&self, flow: &Flow<f64>) -> Adjoint<f64> {
+        let mut wide = Adjoint::new(flow, self.weight);
+        wide.nu = self.nu.iter().map(|v| v.f64()).collect();
+        wide.linearise(flow);
+        wide
     }
 }

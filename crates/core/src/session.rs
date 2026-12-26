@@ -5,6 +5,7 @@
 
 use crate::accel::Anderson;
 use crate::adjoint::Adjoint;
+use crate::check::{GradientCheck, wobble};
 use crate::cut::{CutError, CutShape};
 use crate::flow::{BATCH, DEPTH, Flow, Setup};
 use crate::optimise::{Constraint, Descent, Direction};
@@ -161,6 +162,13 @@ impl<T: Real> Session<T> {
         self.trial.as_ref().unwrap_or(&self.shape)
     }
 
+    /// The outline motion that cuts drag fastest at the best shape, if it is
+    /// known. The largest displacement is one cell.
+    #[must_use]
+    pub fn next_move(&self) -> Option<&[P2]> {
+        self.direction.as_ref().map(|d| d.moves.as_slice())
+    }
+
     /// Relative drag reduction so far.
     #[must_use]
     pub fn saving(&self) -> f64 {
@@ -168,6 +176,17 @@ impl<T: Real> Session<T> {
             (Some(a), Some(b)) => 1.0 - b.drag / a.drag,
             _ => 0.0,
         }
+    }
+
+    /// Starts a finite-difference check of the drag gradient along a random
+    /// smooth motion of the outline. `None` until there is a gradient.
+    #[must_use]
+    pub fn check_gradient(&self, seed: u64) -> Option<GradientCheck> {
+        let settled = matches!(self.phase, Phase::Ready | Phase::Optimal);
+        settled.then(|| {
+            let moves = wobble(&self.shape, seed);
+            GradientCheck::new(&self.flow, &self.adjoint, &self.shape, &moves)
+        })
     }
 
     fn begin(&mut self, phase: Phase) {
@@ -285,6 +304,7 @@ impl<T: Real> Session<T> {
     fn reject(&mut self) {
         self.trial = None;
         self.step *= 0.4;
+        // The shape goes back first: placing it resets the cells it covers.
         self.flow.set_shape(&self.shape).expect("the best shape fits");
         self.flow.g.clone_from(&self.saved);
         if self.step < MIN_STEP {
