@@ -1,0 +1,22 @@
+{
+  "name": "fairing",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "wasm": "node scripts/build-wasm.mjs",
+    "dev": "npm run wasm && vite web",
+    "build": "npm run wasm && tsc -p web && vite build web",
+    "preview": "vite preview web",
+    "single": "npm run build && node scripts/build-single.mjs",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

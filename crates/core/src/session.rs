@@ -30,7 +30,8 @@ pub enum Phase {
 /// When to stop.
 #[derive(Clone, Copy, Debug)]
 pub struct Tolerances {
-    /// Relative force error to aim for in the flow solve.
+    /// Relative force error to aim for in the flow solve. Small steps are
+    /// solved more tightly than this.
     pub flow: f64,
     /// Relative error to aim for in the gradient solve.
     pub adjoint: f64,
@@ -42,7 +43,7 @@ pub struct Tolerances {
 
 impl Default for Tolerances {
     fn default() -> Self {
-        Self { flow: 2e-4, adjoint: 5e-3, max_steps: 60_000, gain: 1e-3 }
+        Self { flow: 5e-4, adjoint: 5e-3, max_steps: 60_000, gain: 1e-3 }
     }
 }
 
@@ -106,7 +107,8 @@ pub struct Session<T: Real> {
     acc: Anderson<T>,
     settling: Settling,
     spent: usize,
-    rejected: usize,
+    /// The trial is the first wrapping, which is accepted whatever its drag.
+    wrapping: bool,
     start_area: f64,
 }
 
@@ -144,7 +146,7 @@ impl<T: Real> Session<T> {
             acc: Anderson::new(DEPTH),
             settling: Settling::default(),
             spent: 0,
-            rejected: 0,
+            wrapping: false,
         })
     }
 
@@ -187,42 +189,66 @@ impl<T: Real> Session<T> {
         self.phase
     }
 
+    /// How well a flow must be settled. A trial step is judged by its change in
+    /// drag, so the error has to be small next to the change that is expected.
+    fn flow_target(&self) -> f64 {
+        const FINEST: f64 = 2e-5;
+        match (&self.trial, &self.direction, self.history.last()) {
+            (Some(_), Some(d), Some(h)) if !self.wrapping => {
+                (-0.1 * d.slope * self.step / h.drag).clamp(FINEST, self.tol.flow.max(FINEST))
+            }
+            _ => self.tol.flow,
+        }
+    }
+
     fn tick_flow(&mut self) {
         let r = self.flow.advance(&mut self.acc);
         self.spent += BATCH;
         let [drag, lift] = self.flow.force();
         let spread = self.settling.push(drag);
         if !r.is_finite() || self.spent >= self.tol.max_steps {
-            if self.trial.is_some() {
+            if self.trial.is_some() && !self.wrapping {
                 self.reject();
             } else {
                 self.phase = Phase::Unsteady;
             }
             return;
         }
-        if spread > self.tol.flow {
+        if spread > self.flow_target() {
             return;
         }
         let drag = self.flow.coefficient(drag, self.diameter);
         let lift = self.flow.coefficient(lift, self.diameter);
-        if let Some(last) = self.history.last() {
-            if drag >= last.drag {
-                self.reject();
-                return;
-            }
+        let worse = self.history.last().is_some_and(|last| drag >= last.drag);
+        if worse && !std::mem::take(&mut self.wrapping) {
+            self.reject();
+            return;
         }
         if let Some(t) = self.trial.take() {
             self.shape = t;
             self.step = (self.step * 1.3).min(MAX_STEP);
         }
-        self.rejected = 0;
-        self.saved.clone_from(&self.flow.g);
         self.history.push(Record {
             drag,
             lift,
             area: self.shape.area() / self.start_area,
             work: self.flow.steps + self.adjoint.steps,
         });
+        if self.history.len() == 1 && matches!(self.descent.constraint, Constraint::Cover(_)) {
+            // The bare body is the baseline. The search starts from a loose
+            // wrapping around it, which may well be worse at first.
+            let wrap = self.descent.first(&self.shape);
+            if self.flow.set_shape(&wrap).is_ok() {
+                self.wrapping = true;
+                self.trial = Some(wrap);
+                self.begin(Phase::Flow);
+            } else {
+                self.phase = Phase::Optimal;
+            }
+            return;
+        }
+        self.wrapping = false;
+        self.saved.clone_from(&self.flow.g);
         self.adjoint.linearise(&self.flow);
         self.begin(Phase::Gradient);
     }
@@ -254,7 +280,6 @@ impl<T: Real> Session<T> {
     fn reject(&mut self) {
         self.trial = None;
         self.step *= 0.4;
-        self.rejected += 1;
         self.flow.set_shape(&self.shape).expect("the best shape fits");
         self.flow.g.clone_from(&self.saved);
         if self.step < MIN_STEP {

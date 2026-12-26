@@ -16,6 +16,7 @@ pub mod adjoint;
 pub mod cut;
 pub mod flow;
 pub mod lattice;
+mod linalg;
 pub mod optimise;
 pub mod real;
 pub mod session;

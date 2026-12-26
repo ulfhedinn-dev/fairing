@@ -18,7 +18,7 @@ fn main() {
         if z.phase != Phase::Ready { println!("{:?}", z.phase); break; }
         z.improve(); z.settle();
     }
-    println!("saving {:.2}%", 100.0 * z.saving());
+    println!("slope {:.2e}", 0.0); println!("saving {:.2}%", 100.0 * z.saving());
     let p: Vec<String> = z.shape.pts.iter().map(|p| format!("{:.2},{:.2}", p[0], p[1])).collect();
     std::fs::write(format!("/tmp/shape-{re}-{}-{kind}.svg", a[2]), format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='70 50 120 60' width='1200' height='600'><rect x='0' y='0' width='400' height='400' fill='white'/><polygon points='{}'/></svg>", p.join(" "))).unwrap();
 }

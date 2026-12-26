@@ -6,7 +6,7 @@
 //! constraints taken out exactly to first order. What is left of a constraint
 //! after a finite step is corrected afterwards.
 
-use crate::accel::cholesky_solve;
+use crate::linalg::Cholesky;
 use crate::shape::{P2, Shape};
 
 /// What the optimiser must respect.
@@ -34,7 +34,9 @@ pub struct Descent {
     /// The constraint.
     pub constraint: Constraint,
     /// Smoothing length of the metric, in cells.
-    pub smoothing: f64,
+    smoothing: f64,
+    /// Outline features shorter than about six times this are damped, in cells.
+    finest: f64,
     area: f64,
     centre: P2,
 }
@@ -42,38 +44,85 @@ pub struct Descent {
 /// Outline distance below which a vertex counts as resting on the covered shape.
 const CONTACT: f64 = 0.02;
 
-fn unit(v: P2) -> (P2, f64) {
-    let l = v[0].hypot(v[1]).max(1e-12);
-    ([v[0] / l, v[1] / l], l)
+fn dot2(a: P2, b: P2) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+/// Length of the longest vector.
+fn largest(v: &[P2]) -> f64 {
+    v.iter().fold(0.0, |m, v| m.max(v[0].hypot(v[1])))
+}
+
+/// Length of the edge that starts at vertex `k`.
+fn length(shape: &Shape, k: usize) -> f64 {
+    let (a, b) = (shape.pts[k], shape.pts[(k + 1) % shape.len()]);
+    (b[0] - a[0]).hypot(b[1] - a[1])
 }
 
 impl Descent {
     /// A descent that starts from `shape` and keeps to `constraint`.
+    ///
+    /// The smoothing lengths scale with the shape, down to a floor set by the
+    /// lattice.
     #[must_use]
     pub fn new(shape: &Shape, constraint: Constraint) -> Self {
-        Self { constraint, smoothing: 3.0, area: shape.area(), centre: shape.centroid() }
+        let d = shape.equivalent_diameter();
+        Self {
+            constraint,
+            smoothing: (d / 8.0).max(2.5),
+            finest: (d / 24.0).max(0.8),
+            area: shape.area(),
+            centre: shape.centroid(),
+        }
+    }
+
+    /// The outline to start from: a loose, smooth wrapping when there is
+    /// something to cover, and otherwise the shape itself.
+    #[must_use]
+    pub fn first(&self, shape: &Shape) -> Shape {
+        let Constraint::Cover(inner) = &self.constraint else { return shape.clone() };
+        let n = shape.len();
+        let margin = 0.08 * inner.equivalent_diameter();
+        let hull = inner.hull();
+        let pts = (0..4 * n)
+            .map(|k| {
+                let t = std::f64::consts::TAU * k as f64 / (4 * n) as f64;
+                let u = [t.cos(), t.sin()];
+                let far = hull.pts.iter().max_by(|a, b| dot2(**a, u).total_cmp(&dot2(**b, u)));
+                let p = far.expect("a hull has vertices");
+                [p[0] + margin * u[0], p[1] + margin * u[1]]
+            })
+            .collect();
+        let mut wrap = Shape { pts }.resampled(n);
+        self.fair(&mut wrap, 4.0);
+        self.cover(&mut wrap, inner);
+        wrap
     }
 
     /// The steepest smooth descent direction for vertex gradients `grad`.
     #[must_use]
     pub fn direction(&self, shape: &Shape, grad: &[P2]) -> Direction {
         let n = shape.len();
-        let normals: Vec<(P2, f64)> = shape.area_normals().into_iter().map(unit).collect();
-        let g: Vec<f64> =
-            normals.iter().zip(grad).map(|((u, _), g)| u[0] * g[0] + u[1] * g[1]).collect();
+        let normals = shape.area_normals();
 
         // Vertices resting on the covered shape may only move outwards. Which
         // ones want to move inwards depends on the answer, hence the loop.
-        let touching: Vec<bool> = match &self.constraint {
-            Constraint::Area => vec![false; n],
-            Constraint::Cover(c) => shape.pts.iter().map(|p| c.closest(*p).1 < CONTACT).collect(),
-        };
+        let mut touching = vec![false; n];
+        if let Constraint::Cover(inner) = &self.constraint {
+            for q in &inner.pts {
+                let (edge, _, gap) = nearest_edge(shape, *q);
+                if gap < CONTACT {
+                    touching[edge] = true;
+                    touching[(edge + 1) % n] = true;
+                }
+            }
+        }
         let mut held = vec![false; n];
-        let mut v = self.solve(shape, &normals, &g, &held);
+        let (mut v, free_peak) = self.solve(shape, &normals, grad, &held);
         for _ in 0..12 {
             let mut changed = false;
             for k in 0..n {
-                if touching[k] && !held[k] && v[k] < 0.0 {
+                if touching[k] && !held[k] && dot2(v[k], normals[k]) < 0.0 {
                     held[k] = true;
                     changed = true;
                 }
@@ -81,68 +130,57 @@ impl Descent {
             if !changed {
                 break;
             }
-            v = self.solve(shape, &normals, &g, &held);
+            v = self.solve(shape, &normals, grad, &held).0;
         }
 
-        let peak = v.iter().fold(0.0f64, |m, x| m.max(x.abs()));
-        if peak <= 0.0 {
+        // What the constraints leave can be nothing but rounding.
+        let peak = largest(&v);
+        if peak <= 1e-9 * free_peak {
             return Direction { moves: vec![[0.0; 2]; n], slope: 0.0 };
         }
-        v.iter_mut().for_each(|x| *x /= peak);
-        let slope = v.iter().zip(&g).map(|(v, g)| v * g).sum();
-        let moves = v.iter().zip(&normals).map(|(v, (u, _))| [v * u[0], v * u[1]]).collect();
-        Direction { moves, slope }
+        v.iter_mut().flatten().for_each(|x| *x /= peak);
+        let slope = v.iter().zip(grad).map(|(v, g)| dot2(*v, *g)).sum();
+        Direction { moves: v, slope }
     }
 
-    /// Normal speeds that minimise `g.v + |v|^2 / 2` in the metric, subject to
-    /// the linearised constraints and to `v = 0` at held vertices.
-    fn solve(&self, shape: &Shape, normals: &[(P2, f64)], g: &[f64], held: &[bool]) -> Vec<f64> {
+    /// Vertex velocities that minimise `grad.v + |v|^2 / 2` in the metric,
+    /// subject to the linearised constraints and to `v = 0` at held vertices.
+    ///
+    /// The whole displacement is smoothed, not only its normal part. A smooth
+    /// displacement cannot fold a sharp corner over itself. Also returns the
+    /// largest velocity there would be without the linearised constraints.
+    fn solve(&self, shape: &Shape, normals: &[P2], grad: &[P2], held: &[bool]) -> (Vec<P2>, f64) {
         let n = shape.len();
-        let mut m = vec![vec![0.0; n]; n];
-        for k in 0..n {
-            m[k][k] += normals[k].1;
-        }
-        for (k, (a, b)) in shape.edges().enumerate() {
-            let w = self.smoothing.powi(2) / unit([b[0] - a[0], b[1] - a[1]]).1;
-            let j = (k + 1) % n;
-            m[k][k] += w;
-            m[j][j] += w;
-            m[k][j] -= w;
-            m[j][k] -= w;
-        }
-        for k in (0..n).filter(|&k| held[k]) {
-            m[k].iter_mut().for_each(|x| *x = 0.0);
-            m.iter_mut().for_each(|r| r[k] = 0.0);
-            m[k][k] = 1.0;
-        }
-        let free = |k: usize| if held[k] { 0.0 } else { 1.0 };
-        let mut rows: Vec<Vec<f64>> = Vec::new();
+        let filter = Filter::new(shape, self.smoothing, held);
+        let inverse = |rhs: &[P2]| filter.apply(rhs);
+        let minus: Vec<P2> = grad.iter().map(|g| [-g[0], -g[1]]).collect();
+        let mut v = inverse(&minus);
+        let free_peak = largest(&v);
         if matches!(self.constraint, Constraint::Area) {
-            rows.push((0..n).map(|k| normals[k].1 * free(k)).collect());
+            // Derivatives of the area and of its first moments. Rows need only
+            // be independent, so moments are taken about the fixed centre.
+            let mut rows = vec![normals.to_vec()];
             for d in 0..2 {
-                let arm = |k: usize| shape.pts[k][d] - self.centre[d];
-                rows.push((0..n).map(|k| normals[k].1 * arm(k) * free(k)).collect());
+                let row = shape.pts.iter().zip(normals).map(|(p, u)| {
+                    let arm = p[d] - self.centre[d];
+                    [u[0] * arm, u[1] * arm]
+                });
+                rows.push(row.collect());
             }
-        }
-        let inverse = |rhs: &[f64]| {
-            let mut x = rhs.to_vec();
-            cholesky_solve(&mut m.clone(), &mut x).expect("the metric is positive definite");
-            x
-        };
-        let minus_g: Vec<f64> = (0..n).map(|k| -g[k] * free(k)).collect();
-        let mut v = inverse(&minus_g);
-        if !rows.is_empty() {
-            let lifted: Vec<Vec<f64>> = rows.iter().map(|r| inverse(r)).collect();
-            let dot = |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
-            let mut s: Vec<Vec<f64>> =
+            let lifted: Vec<Vec<P2>> = rows.iter().map(|r| inverse(r)).collect();
+            let dot = |a: &[P2], b: &[P2]| a.iter().zip(b).map(|(a, b)| dot2(*a, *b)).sum::<f64>();
+            let s: Vec<Vec<f64>> =
                 rows.iter().map(|r| lifted.iter().map(|l| dot(r, l)).collect()).collect();
             let mut mu: Vec<f64> = rows.iter().map(|r| dot(r, &v)).collect();
-            cholesky_solve(&mut s, &mut mu).expect("the constraints are independent");
+            Cholesky::new(s).expect("the constraints are independent").solve(&mut mu);
             for (l, mu) in lifted.iter().zip(mu) {
-                v.iter_mut().zip(l).for_each(|(v, l)| *v -= mu * l);
+                for (v, l) in v.iter_mut().zip(l) {
+                    v[0] -= mu * l[0];
+                    v[1] -= mu * l[1];
+                }
             }
         }
-        v
+        (v, free_peak)
     }
 
     /// Moves `shape` a distance `step` along `dir` and restores the constraint.
@@ -155,6 +193,7 @@ impl Descent {
             p[0] += step * m[0];
             p[1] += step * m[1];
         }
+        self.fair(&mut next, step);
         if next.edge_ratio() > MAX_EDGE_RATIO {
             next = next.resampled(shape.len());
         }
@@ -164,52 +203,140 @@ impl Descent {
                 let c = next.centroid();
                 next = next.moved([self.centre[0] - c[0], self.centre[1] - c[1]]);
             }
-            Constraint::Cover(inner) => cover(&mut next, inner),
+            Constraint::Cover(inner) => self.cover(&mut next, inner),
         }
         (next.area() > 0.0 && !next.self_intersects()).then_some(next)
     }
+
+    /// Pushes the outline out, smoothly, wherever it cuts into `inner`.
+    fn cover(&self, shape: &mut Shape, inner: &Shape) {
+        const CLOSE_ENOUGH: f64 = 0.25 * CONTACT;
+        let n = shape.len();
+        let filter = Filter::new(shape, 0.5 * self.smoothing, &vec![false; n]);
+        for _ in 0..200 {
+            let exposed = inner
+                .pts
+                .iter()
+                .filter(|q| !shape.contains(**q))
+                .map(|q| (nearest_edge(shape, *q), *q))
+                .max_by(|a, b| a.0.2.total_cmp(&b.0.2));
+            let Some(((edge, at, gap), q)) = exposed.filter(|e| e.0.2 > CLOSE_ENOUGH) else { return };
+            let ends = [edge, (edge + 1) % n];
+            let mut load = vec![[0.0; 2]; n];
+            ends.iter().for_each(|&k| load[k] = [1.0, 0.0]);
+            let bump = filter.apply(&load);
+            let peak = 0.5 * (bump[ends[0]][0] + bump[ends[1]][0]);
+            // Slightly further than needed, so that the loop ends.
+            let k = (gap + 0.5 * CLOSE_ENOUGH) / (gap * peak);
+            let push = [k * (q[0] - at[0]), k * (q[1] - at[1])];
+            for (p, b) in shape.pts.iter_mut().zip(&bump) {
+                p[0] += b[0] * push[0];
+                p[1] += b[0] * push[1];
+            }
+        }
+    }
+
+    /// Damps features of the outline too small for the lattice to judge.
+    ///
+    /// The optimiser would otherwise use ripples a few cells long to trick the
+    /// solver, and corners in the starting shape would never go away. Damping
+    /// grows with the fourth power of the wavenumber, so the overall form is
+    /// untouched, and it is proportional to `step`, so it vanishes at the end.
+    fn fair(&self, shape: &mut Shape, step: f64) {
+        let n = shape.len();
+        let edge: Vec<f64> = (0..n).map(|k| length(shape, k).max(1e-9)).collect();
+        let mass: Vec<f64> = (0..n).map(|k| 0.5 * (edge[k] + edge[(k + n - 1) % n])).collect();
+        // Rows of the second-difference operator: at k-1, k and k+1.
+        let bend = |k: usize| {
+            let (a, b) = (1.0 / edge[(k + n - 1) % n], 1.0 / edge[k]);
+            [((k + n - 1) % n, a), (k, -a - b), ((k + 1) % n, b)]
+        };
+        let strength = step * self.finest.powi(4);
+        let mut m = vec![vec![0.0; n]; n];
+        for k in 0..n {
+            m[k][k] += mass[k];
+            for (i, x) in bend(k) {
+                for (j, y) in bend(k) {
+                    m[i][j] += strength * x * y / mass[k];
+                }
+            }
+        }
+        let factor = Cholesky::new(m).expect("the filter is positive definite");
+        for d in 0..2 {
+            let mut x: Vec<f64> = (0..n).map(|k| mass[k] * shape.pts[k][d]).collect();
+            factor.solve(&mut x);
+            shape.pts.iter_mut().zip(x).for_each(|(p, x)| p[d] = x);
+        }
+    }
 }
 
-/// Pushes the outline out wherever it cuts into `inner`.
-fn cover(shape: &mut Shape, inner: &Shape) {
-    for p in &mut shape.pts {
-        if inner.contains(*p) {
-            *p = inner.closest(*p).0;
+/// The smoothing operator that turns a force on each vertex into a motion of
+/// the outline.
+///
+/// It inverts `mass - smoothing^2 d2/ds2` twice, so the response to a point
+/// load is smooth and not merely continuous. Both components of the motion are
+/// treated alike, and held vertices do not move.
+struct Filter {
+    factor: Cholesky,
+    mass: Vec<f64>,
+    held: Vec<bool>,
+}
+
+impl Filter {
+    fn new(shape: &Shape, smoothing: f64, held: &[bool]) -> Self {
+        let n = shape.len();
+        let mass: Vec<f64> = (0..n)
+            .map(|k| 0.5 * (length(shape, k) + length(shape, (k + n - 1) % n)))
+            .collect();
+        let mut m = vec![vec![0.0; n]; n];
+        for k in 0..n {
+            m[k][k] += mass[k];
+        }
+        for k in 0..n {
+            let w = smoothing.powi(2) / length(shape, k).max(1e-9);
+            let j = (k + 1) % n;
+            m[k][k] += w;
+            m[j][j] += w;
+            m[k][j] -= w;
+            m[j][k] -= w;
+        }
+        for k in (0..n).filter(|&k| held[k]) {
+            m[k].iter_mut().for_each(|x| *x = 0.0);
+            m.iter_mut().for_each(|r| r[k] = 0.0);
+            m[k][k] = 1.0;
+        }
+        let factor = Cholesky::new(m).expect("the filter is positive definite");
+        Self { factor, mass, held: held.to_vec() }
+    }
+
+    fn apply(&self, load: &[P2]) -> Vec<P2> {
+        let part = |d: usize| {
+            let free = |k: usize, v: f64| if self.held[k] { 0.0 } else { v };
+            let mut x: Vec<f64> = load.iter().enumerate().map(|(k, v)| free(k, v[d])).collect();
+            self.factor.solve(&mut x);
+            for (k, x) in x.iter_mut().enumerate() {
+                *x = free(k, *x * self.mass[k]);
+            }
+            self.factor.solve(&mut x);
+            x
+        };
+        part(0).into_iter().zip(part(1)).map(|(x, y)| [x, y]).collect()
+    }
+}
+
+/// The edge of `shape` nearest to `q`, the nearest point on it, and the distance.
+fn nearest_edge(shape: &Shape, q: P2) -> (usize, P2, f64) {
+    let mut best = (0, q, f64::INFINITY);
+    for (k, (a, b)) in shape.edges().enumerate() {
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let t = (dot2([q[0] - a[0], q[1] - a[1]], d) / dot2(d, d).max(1e-18)).clamp(0.0, 1.0);
+        let c = [a[0] + t * d[0], a[1] + t * d[1]];
+        let gap = (q[0] - c[0]).hypot(q[1] - c[1]);
+        if gap < best.2 {
+            best = (k, c, gap);
         }
     }
-    // Vertices are now clear, but an edge can still cut a corner.
-    for _ in 0..4 {
-        let mut worst = 0.0f64;
-        for q in &inner.pts {
-            if shape.contains(*q) {
-                continue;
-            }
-            let (c, d) = shape.closest(*q);
-            worst = worst.max(d);
-            if d < 1e-9 {
-                continue;
-            }
-            let push = [q[0] - c[0], q[1] - c[1]];
-            let n = shape.len();
-            let edge = (0..n)
-                .min_by(|&i, &j| {
-                    let gap = |k: usize| {
-                        let (a, b) = (shape.pts[k], shape.pts[(k + 1) % n]);
-                        (a[0] - c[0]).hypot(a[1] - c[1]) + (b[0] - c[0]).hypot(b[1] - c[1])
-                            - (a[0] - b[0]).hypot(a[1] - b[1])
-                    };
-                    gap(i).total_cmp(&gap(j))
-                })
-                .unwrap_or(0);
-            for k in [edge, (edge + 1) % n] {
-                shape.pts[k][0] += push[0];
-                shape.pts[k][1] += push[1];
-            }
-        }
-        if worst < 1e-6 {
-            break;
-        }
-    }
+    best
 }
 
 #[cfg(test)]
@@ -250,14 +377,25 @@ mod tests {
         let s = Shape::ellipse([50.0, 40.0], 12.0, 6.0, 100);
         let d = Descent::new(&s, Constraint::Area);
         let g: Vec<P2> = s.area_normals().iter().map(|n| [3.0 * n[0], 3.0 * n[1]]).collect();
-        assert!(d.direction(&s, &g).slope.abs() < 1e-6);
+        assert!(d.direction(&s, &g).slope == 0.0);
+    }
+
+    #[test]
+    fn a_square_loses_its_corners_without_folding() {
+        let c = [[40.0, 30.0], [61.0, 30.0], [61.0, 51.0], [40.0, 51.0]];
+        let mut s = Shape::new(c.to_vec()).resampled(200);
+        let d = Descent::new(&s, Constraint::Area);
+        for k in 0..20 {
+            let dir = d.direction(&s, &flatten(&s, 40.5));
+            s = d.advance(&s, &dir, 0.8).unwrap_or_else(|| panic!("folded at step {k}"));
+        }
     }
 
     #[test]
     fn never_cuts_into_the_covered_shape() {
         let inner = Shape::new(vec![[40.0, 35.0], [52.0, 35.0], [52.0, 45.0], [40.0, 45.0]]).resampled(100);
-        let mut s = inner.clone();
-        let d = Descent::new(&s, Constraint::Cover(inner.clone()));
+        let d = Descent::new(&inner, Constraint::Cover(inner.clone()));
+        let mut s = d.first(&inner);
         // Push the front out and everything else in.
         for _ in 0..15 {
             let g: Vec<P2> = s
@@ -273,7 +411,7 @@ mod tests {
         }
         assert!(s.area() > inner.area() + 5.0);
         for p in &inner.pts {
-            assert!(s.contains(*p) || s.closest(*p).1 < 1e-3, "{p:?} is exposed");
+            assert!(s.contains(*p) || s.closest(*p).1 < CONTACT, "{p:?} is exposed");
         }
     }
 }

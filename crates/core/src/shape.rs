@@ -238,7 +238,12 @@ impl Shape {
                 if i == 0 && j == n - 1 {
                     continue;
                 }
-                if a[0].max(b[0]) < c[0].min(d[0]) || c[0].max(d[0]) < a[0].min(b[0]) {
+                // Rounding makes the sign test unreliable for edges in line with
+                // each other, so rule out disjoint boxes first.
+                let apart = |k: usize| {
+                    a[k].max(b[k]) < c[k].min(d[k]) || c[k].max(d[k]) < a[k].min(b[k])
+                };
+                if apart(0) || apart(1) {
                     continue;
                 }
                 if side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0 {
@@ -311,6 +316,8 @@ mod tests {
     fn detects_a_figure_of_eight() {
         let good = Shape::circle([0.0, 0.0], 3.0, 40);
         assert!(!good.self_intersects());
+        let square = Shape::new(vec![[0.1, 0.1], [9.4, 0.1], [9.4, 9.4], [0.1, 9.4]]);
+        assert!(!square.resampled(200).moved([0.3, 0.7]).self_intersects());
         let bad = Shape { pts: vec![[0.0, 0.0], [4.0, 4.0], [4.0, 0.0], [0.0, 4.0]] };
         assert!(bad.self_intersects());
     }

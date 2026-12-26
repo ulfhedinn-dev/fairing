@@ -6,6 +6,7 @@
 //! that the predicted change is as small as possible in the least-squares sense.
 //! For the linear adjoint it is equivalent to GMRES.
 
+use crate::linalg::Cholesky;
 use crate::real::Real;
 
 /// History of a fixed-point iteration `x <- g(x)`.
@@ -36,35 +37,6 @@ fn dot<T: Real>(a: &[T], b: &[T]) -> f64 {
         total += a[tail..].iter().zip(&b[tail..]).map(|(a, b)| (*a * *b).f64()).sum::<f64>();
     }
     total
-}
-
-/// Solves `a x = b` for a symmetric positive definite `a`, in place.
-/// Returns `None` if `a` is not numerically positive definite.
-pub(crate) fn cholesky_solve(a: &mut [Vec<f64>], b: &mut [f64]) -> Option<()> {
-    let n = b.len();
-    for j in 0..n {
-        for i in j..n {
-            let s: f64 = (0..j).map(|k| a[i][k] * a[j][k]).sum();
-            let v = a[i][j] - s;
-            if i == j {
-                if v.is_nan() || v <= 0.0 {
-                    return None;
-                }
-                a[j][j] = v.sqrt();
-            } else {
-                a[i][j] = v / a[j][j];
-            }
-        }
-    }
-    for i in 0..n {
-        let s: f64 = (0..i).map(|k| a[i][k] * b[k]).sum();
-        b[i] = (b[i] - s) / a[i][i];
-    }
-    for i in (0..n).rev() {
-        let s: f64 = (i + 1..n).map(|k| a[k][i] * b[k]).sum();
-        b[i] = (b[i] - s) / a[i][i];
-    }
-    Some(())
 }
 
 impl<T: Real> Anderson<T> {
@@ -120,7 +92,8 @@ impl<T: Real> Anderson<T> {
             let scale: f64 = (0..a.len()).map(|k| a[k][k]).sum();
             (0..a.len()).for_each(|k| a[k][k] += 1e-10 * scale + f64::MIN_POSITIVE);
             let mut w: Vec<f64> = self.df.iter().map(|d| dot(d, &f)).collect();
-            if cholesky_solve(&mut a, &mut w).is_some() {
+            if let Some(c) = Cholesky::new(a) {
+                c.solve(&mut w);
                 for (d, w) in self.dg.iter().zip(w) {
                     let w = T::of(w);
                     gx.iter_mut().zip(d).for_each(|(g, d)| *g -= w * *d);
@@ -163,14 +136,5 @@ mod tests {
         for (x, e) in x.iter().zip(&eig) {
             assert!((x - 1.0 / (1.0 - e)).abs() < 1e-6);
         }
-    }
-
-    #[test]
-    fn cholesky_solves() {
-        let mut a = vec![vec![4.0, 2.0], vec![2.0, 3.0]];
-        let mut b = vec![2.0, 5.0];
-        cholesky_solve(&mut a, &mut b).unwrap();
-        assert!((b[0] + 0.5).abs() < 1e-14 && (b[1] - 2.0).abs() < 1e-14);
-        assert!(cholesky_solve(&mut [vec![-1.0]], &mut [1.0]).is_none());
     }
 }
