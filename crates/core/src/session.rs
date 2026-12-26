@@ -285,7 +285,7 @@ impl<T: Real> Session<T> {
         let r = self.adjoint.advance(&self.flow, &mut self.acc);
         self.spent += BATCH;
         let g = self.adjoint.gradient(&self.flow);
-        // Watch the response to a fixed, generic motion of the outline.
+        // One number that settles when the whole gradient does.
         let probe: f64 = g.iter().map(|g| g[0] * g[0] + g[1] * g[1]).sum::<f64>().sqrt();
         let error = self.settling.push(probe, r);
         if !r.is_finite() {

@@ -124,6 +124,10 @@ function describe(): string {
   if (!state.loaded) return "Loading the solver";
   if (state.phase === Phase.Unsteady) return "This flow won’t settle. Try a lower Reynolds number.";
   if (state.checking) return "Checking the gradient";
+  const [first, last] = [state.drags[0] ?? 0, state.drags.at(-1) ?? 0];
+  if (state.phase === Phase.Optimal && state.cover && last >= first) {
+    return "Done. In this flow, no cover it found beats the bare shape.";
+  }
   if (state.phase === Phase.Optimal) return "Done. No small, smooth change cuts the drag further.";
   const count = state.drags.length - 1;
   if (state.reshaping) {
