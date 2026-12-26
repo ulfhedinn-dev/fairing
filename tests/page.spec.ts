@@ -31,7 +31,7 @@ test("a circle reshapes itself into something with much less drag", async ({ pag
   // Going over the chart brings back an earlier drag value.
   const first = (await rows.first().locator("td").nth(1).textContent()) ?? "";
   await page.locator("#chart").hover({ position: { x: 42, y: 60 } });
-  await expect(page.locator("#tip")).toHaveText(`Start: ${first}`);
+  await expect(page.locator("#tip")).toContainText(`Start: ${first}`);
 });
 
 test("a drawn shape is solved, and its gradient survives the check", async ({ page }) => {

@@ -64,9 +64,9 @@ export class Solver {
     const v = this.f64(this.wasm.history(), 4 * n);
     return Array.from({ length: n }, (_, k) => ({
       drag: v[4 * k] ?? NaN,
-      lift: v[4 * k + 1] ?? NaN,
-      area: v[4 * k + 2] ?? NaN,
-      work: v[4 * k + 3] ?? NaN,
+      pressure: v[4 * k + 1] ?? NaN,
+      lift: v[4 * k + 2] ?? NaN,
+      area: v[4 * k + 3] ?? NaN,
     }));
   }
 

@@ -87,16 +87,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
 
     let clock = Instant::now();
-    println!("shape     drag   change    area   length x height   seconds");
+    println!("shape     drag   change  pressure  friction    area   length x height   seconds");
     s.settle();
     let mut shown = 0;
     loop {
         for (n, h) in s.history.iter().enumerate().skip(shown) {
             let (lo, hi) = s.shape.bounds();
             println!(
-                "{n:5} {:8.4} {:+7.1}% {:6.1}%   {:6.2} x {:.2}   {:7.1}",
+                "{n:5} {:8.4} {:+7.1}% {:9.4} {:9.4} {:6.1}%   {:6.2} x {:.2}   {:7.1}",
                 h.drag,
                 100.0 * (h.drag / s.history[0].drag - 1.0),
+                h.pressure,
+                h.drag - h.pressure,
                 100.0 * h.area,
                 (hi[0] - lo[0]) / d,
                 (hi[1] - lo[1]) / d,

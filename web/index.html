@@ -93,17 +93,21 @@
 
       <section class="history">
         <h2>Drag coefficient</h2>
+        <p class="legend">
+          <span><i class="swatch pressure"></i>Pressure</span>
+          <span><i class="swatch friction"></i>Friction</span>
+        </p>
         <div class="plot">
           <svg id="chart" tabindex="0" role="img" aria-label="Drag coefficient of each shape so far"></svg>
           <div class="tip" id="tip" hidden></div>
         </div>
-        <p class="note" id="history-note">Point at the line to see an earlier shape.</p>
+        <p class="note" id="history-note"></p>
         <details>
           <summary>Table</summary>
           <div class="scroll">
             <table>
               <thead>
-                <tr><th>Shape</th><th>Drag</th><th>Area</th></tr>
+                <tr><th>Shape</th><th>Drag</th><th>Pressure</th><th>Friction</th><th>Area</th></tr>
               </thead>
               <tbody id="table"></tbody>
             </table>

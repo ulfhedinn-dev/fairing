@@ -114,14 +114,15 @@ pub extern "C" fn history_len() -> usize {
     with(|a| a.session.as_ref().map_or(0, |s| s.history.len()))
 }
 
-/// Drag, lift, area and work of every accepted shape, four numbers each.
+/// Drag, the pressure part of it, lift and relative area of every accepted
+/// shape, four numbers each.
 #[unsafe(no_mangle)]
 pub extern "C" fn history() -> *const f64 {
     with(|a| {
         a.numbers.clear();
         if let Some(s) = &a.session {
             for h in &s.history {
-                a.numbers.extend([h.drag, h.lift, h.area, h.work as f64]);
+                a.numbers.extend([h.drag, h.pressure, h.lift, h.area]);
             }
         }
         a.numbers.as_ptr()

@@ -60,6 +60,7 @@ const stage = new Stage(ui.canvas);
 const chart = new Chart($<SVGSVGElement>("chart"), $("tip"), $<HTMLTableSectionElement>("table"), (k) => {
   state.hovered = k;
   show();
+  showResult();
 });
 const worker = new SolverWorker();
 const send = (m: ToWorker): void => worker.postMessage(m);
@@ -133,12 +134,25 @@ function describe(): string {
   return "Settling the flow";
 }
 
+/** The big number: how the shape on show compares with the first one. */
+function showResult(): void {
+  const first = state.drags[0];
+  const shown = state.drags[state.hovered ?? state.drags.length - 1];
+  const moved = first !== undefined && shown !== undefined && state.drags.length > 1;
+  ui.result.hidden = !moved || state.drawing;
+  if (!moved) return;
+  const change = 100 * (shown / first - 1);
+  ui.saving.textContent = `${change <= 0 ? "−" : "+"}${Math.abs(change).toFixed(1)}%`;
+  const from = state.cover ? "than the bare shape" : "than the shape it started as";
+  ui.savingNote.textContent = `${change <= 0 ? "less" : "more"} drag ${from}`;
+}
+
 function refresh(): void {
   const over = state.phase === Phase.Optimal || state.phase === Phase.Unsteady;
   ui.reshape.textContent = state.reshaping && !over ? "Pause" : "Reshape";
   ui.historyNote.textContent = state.cover
-    ? "The second point is a loose wrapping, which it then tightens."
-    : "Point at the line to see an earlier shape.";
+    ? "Shape 1 is a loose wrapping, which it then tightens."
+    : "A longer body has less pressure drag and more friction. It stops where the trade no longer pays. Point at the chart to see an earlier shape.";
   ui.reshape.disabled = !state.loaded || over || state.checking || state.drawing;
   ui.again.disabled = !state.loaded || state.drawing;
   const settled = state.phase === Phase.Ready || state.phase === Phase.Optimal;
@@ -147,15 +161,7 @@ function refresh(): void {
   ui.save.disabled = state.outline.length === 0;
   ui.status.textContent = describe();
 
-  const [first, last] = [state.drags[0], state.drags.at(-1)];
-  const moved = first !== undefined && last !== undefined && state.drags.length > 1;
-  ui.result.hidden = !moved || state.drawing;
-  if (moved) {
-    const change = 100 * (last / first - 1);
-    ui.saving.textContent = `${change <= 0 ? "−" : "+"}${Math.abs(change).toFixed(1)}%`;
-    const from = state.cover ? "than the bare shape" : "than the shape it started as";
-    ui.savingNote.textContent = `${change <= 0 ? "less" : "more"} drag ${from}`;
-  }
+  showResult();
 }
 
 /** Every fourth pair of numbers: 0 for positions, 2 for moves. */

@@ -1,4 +1,5 @@
-// Drag against accepted shapes: one line, a crosshair, and a table behind it.
+// Drag against accepted shapes, split into pressure and friction: two stacked
+// bands, a crosshair, and a table behind it.
 
 import type { Step } from "./protocol";
 
@@ -66,7 +67,14 @@ export class Chart {
     this.table.replaceChildren(
       ...steps.map((s, k) => {
         const row = document.createElement("tr");
-        for (const v of [String(k), s.drag.toFixed(4), `${(100 * s.area).toFixed(1)}%`]) {
+        const cells = [
+          String(k),
+          s.drag.toFixed(4),
+          s.pressure.toFixed(3),
+          (s.drag - s.pressure).toFixed(3),
+          `${(100 * s.area).toFixed(1)}%`,
+        ];
+        for (const v of cells) {
           row.insertCell().textContent = v;
         }
         return row;
@@ -75,16 +83,13 @@ export class Chart {
     this.draw();
   }
 
-  private frame(): { w: number; h: number; x0: number; dx: number; y: (v: number) => number; lo: number; hi: number } {
+  private frame(): { w: number; h: number; x0: number; dx: number; hi: number; y: (v: number) => number } {
     const w = this.svg.clientWidth || 300;
     const h = this.svg.clientHeight || 150;
     const x0 = 40;
-    const drags = this.steps.map((s) => s.drag);
-    const [min, max] = [Math.min(...drags), Math.max(...drags)];
-    const pad = Math.max(0.12 * (max - min), 0.02 * max);
-    const [lo, hi] = [min - pad, max + pad];
-    const y = (v: number): number => 8 + ((hi - v) / (hi - lo)) * (h - 32);
-    return { w, h, x0, dx: (w - x0 - 14) / Math.max(12, this.steps.length - 1), y, lo, hi };
+    const hi = 1.06 * Math.max(...this.steps.map((s) => s.drag));
+    const y = (v: number): number => 8 + (1 - v / hi) * (h - 32);
+    return { w, h, x0, dx: (w - x0 - 14) / Math.max(12, this.steps.length - 1), hi, y };
   }
 
   private draw(): void {
@@ -92,27 +97,46 @@ export class Chart {
     svg.replaceChildren();
     this.tip.hidden = true;
     if (!steps.length) return;
-    const { w, h, x0, dx, y, lo, hi } = this.frame();
+    const { w, h, x0, dx, hi, y } = this.frame();
     svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-    for (const v of ticks(lo, hi)) {
+    const marks = ticks(0, hi);
+    for (const v of marks) {
       svg.append(make("line", { x1: x0, x2: w - 8, y1: y(v), y2: y(v), class: "grid" }));
-      svg.append(make("text", { x: x0 - 8, y: y(v) + 4, "text-anchor": "end" }, v.toFixed(hi - lo < 0.5 ? 2 : 1)));
+      const label = v.toFixed((marks[1] ?? 1) < 1 ? 1 : 0);
+      svg.append(make("text", { x: x0 - 8, y: y(v) + 4, "text-anchor": "end" }, label));
     }
-    svg.append(make("text", { x: x0, y: h - 4 }, "start"));
     const end = Math.max(12, steps.length - 1);
+    svg.append(make("text", { x: x0, y: h - 4 }, "start"));
     svg.append(make("text", { x: x0 + end * dx, y: h - 4, "text-anchor": "end" }, `shape ${end}`));
+
+    // Before the first move there is only one shape, so give it some width.
     const px = (k: number): number => x0 + k * dx;
-    const d = steps.map((s, k) => `${k ? "L" : "M"}${px(k)} ${y(s.drag)}`).join("");
-    svg.append(make("path", { d, class: "line" }));
-    const k = this.hover ?? steps.length - 1;
-    const s = steps[k]!;
-    if (this.hover !== null) {
-      svg.append(make("line", { x1: px(k), x2: px(k), y1: 8, y2: h - 24, class: "cross" }));
-      this.tip.hidden = false;
-      this.tip.textContent = `${k ? `Shape ${k}` : "Start"}: ${s.drag.toFixed(4)}`;
-      const half = this.tip.offsetWidth / 2;
-      this.tip.style.left = `${Math.min(w - half - 4, Math.max(half, px(k)))}px`;
-    }
-    svg.append(make("circle", { cx: px(k), cy: y(s.drag), r: 5, class: "dot" }));
+    const shown = steps.length > 1 ? steps : [steps[0]!, steps[0]!];
+    const wide = (k: number): number => (steps.length > 1 ? px(k) : x0 + k * 0.4 * dx);
+    const band = (name: string, low: (s: Step) => number, high: (s: Step) => number): void => {
+      const top = shown.map((s, k) => `${wide(k)} ${y(high(s))}`);
+      const bottom = shown.map((s, k) => `${wide(k)} ${y(low(s))}`).reverse();
+      svg.append(make("path", { d: `M${top.join("L")}L${bottom.join("L")}Z`, class: name.toLowerCase() }));
+      // Name the band inside itself, where there is room.
+      const s = shown[Math.min(2, shown.length - 1)]!;
+      if (steps.length > 5 && y(low(s)) - y(high(s)) > 24) {
+        const at = (y(low(s)) + y(high(s))) / 2 + 5;
+        svg.append(make("text", { x: x0 + 10, y: at, class: "name" }, name));
+      }
+    };
+    const friction = (s: Step): number => s.drag - s.pressure;
+    band("Friction", () => 0, friction);
+    band("Pressure", friction, (s) => s.drag);
+    const line = (f: (s: Step) => number): string => shown.map((s, k) => `${wide(k)} ${y(f(s))}`).join("L");
+    svg.append(make("path", { d: `M${line(friction)}`, class: "gap" }));
+
+    if (this.hover === null) return;
+    const [k, s] = [this.hover, steps[this.hover]!];
+    svg.append(make("line", { x1: px(k), x2: px(k), y1: 8, y2: y(0), class: "cross" }));
+    this.tip.hidden = false;
+    const parts = `${s.pressure.toFixed(2)} pressure + ${friction(s).toFixed(2)} friction`;
+    this.tip.textContent = `${k ? `Shape ${k}` : "Start"}: ${s.drag.toFixed(4)} = ${parts}`;
+    const half = this.tip.offsetWidth / 2;
+    this.tip.style.left = `${Math.max(half, Math.min(w - half, px(k)))}px`;
   }
 }

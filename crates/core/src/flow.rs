@@ -461,6 +461,63 @@ impl<T: Real> Flow<T> {
         f
     }
 
+    /// The part of the force that comes from pressure, `[drag, lift]`. The rest
+    /// is friction. `shape` must be the one in the flow.
+    ///
+    /// The pressure on the wall is extrapolated from two points further out, so
+    /// this is less accurate than [`Flow::force`]. It is for understanding the
+    /// drag, not for optimising it.
+    #[must_use]
+    pub fn pressure_force(&self, shape: &Shape) -> [f64; 2] {
+        const NEAR: f64 = 1.5;
+        const FAR: f64 = 2.5;
+        let n = self.setup.grid.cells();
+        let mut inside = vec![false; n];
+        self.shape.solid.iter().for_each(|&c| inside[c] = true);
+        let mut f = [0.0; 2];
+        for (a, b) in shape.edges() {
+            // Outward, and as long as the edge.
+            let out = [b[1] - a[1], a[0] - b[0]];
+            let l = out[0].hypot(out[1]);
+            if l < 1e-12 {
+                continue;
+            }
+            let p = |d: f64| {
+                let x = 0.5 * (a[0] + b[0]) + d * out[0] / l;
+                let y = 0.5 * (a[1] + b[1]) + d * out[1] / l;
+                self.pressure_at([x, y], &inside)
+            };
+            let wall = match (p(NEAR), p(FAR)) {
+                (Some(near), Some(far)) => near + NEAR / (FAR - NEAR) * (near - far),
+                (near, far) => near.or(far).unwrap_or(0.0),
+            };
+            f[0] -= wall * out[0];
+            f[1] -= wall * out[1];
+        }
+        f
+    }
+
+    /// Pressure between cells, from whichever of the four around `p` are fluid.
+    fn pressure_at(&self, p: [f64; 2], inside: &[bool]) -> Option<f64> {
+        let grid = self.setup.grid;
+        let (x0, y0) = (p[0].floor(), p[1].floor());
+        let (mut sum, mut weight) = (0.0, 0.0);
+        for (dx, dy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)] {
+            let (x, y) = (x0 + dx, y0 + dy);
+            if x < 0.0 || y < 0.0 || x >= grid.nx as f64 || y >= grid.ny as f64 {
+                continue;
+            }
+            let (x, y) = (x as usize, y as usize);
+            if inside[grid.at(x, y)] {
+                continue;
+            }
+            let w = (1.0 - (p[0] - x as f64).abs()) * (1.0 - (p[1] - y as f64).abs());
+            sum += w * self.at(x, y)[0] / 3.0;
+            weight += w;
+        }
+        (weight > 1e-9).then(|| sum / weight)
+    }
+
     /// Turns a force into a coefficient, `F / (U^2 d / 2)`.
     #[must_use]
     pub fn coefficient(&self, force: f64, d: f64) -> f64 {
@@ -493,5 +550,31 @@ impl<T: Real> Flow<T> {
         wide.g = self.g.iter().map(|v| v.f64()).collect();
         wide.place(self.shape.clone(), self.vertices);
         wide
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_uniform_pressure_gradient_pushes_like_buoyancy() {
+        let grid = Grid { nx: 60, ny: 50 };
+        let setup = Setup::at_reynolds(grid, 14.0, 20.0, 0.1, Tunnel::Moving);
+        let shape = Shape::ellipse([28.3, 24.6], 11.0, 5.0, 150).rotated(0.5);
+        let mut flow = Flow::<f64>::new(setup, &shape).unwrap();
+        let n = grid.cells();
+        let slope = 3e-4;
+        for x in 0..grid.nx {
+            for y in 0..grid.ny {
+                for i in 0..Q {
+                    flow.g[i * n + grid.at(x, y)] = W[i] * slope * x as f64;
+                }
+            }
+        }
+        let [fx, fy] = flow.pressure_force(&shape);
+        let want = -slope / 3.0 * shape.area();
+        assert!((fx / want - 1.0).abs() < 1e-12, "{fx} against {want}");
+        assert!((fy / want).abs() < 1e-12);
     }
 }

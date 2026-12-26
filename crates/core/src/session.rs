@@ -53,6 +53,8 @@ impl Default for Tolerances {
 pub struct Record {
     /// Drag coefficient on the reference diameter.
     pub drag: f64,
+    /// The part of the drag that comes from pressure. The rest is friction.
+    pub pressure: f64,
     /// Lift coefficient on the reference diameter.
     pub lift: f64,
     /// Area relative to the starting shape.
@@ -252,8 +254,10 @@ impl<T: Real> Session<T> {
             self.shape = t;
             self.step = (self.step * 1.3).min(MAX_STEP);
         }
+        let pressure = self.flow.pressure_force(&self.shape)[0];
         self.history.push(Record {
             drag,
+            pressure: self.flow.coefficient(pressure, self.diameter),
             lift,
             area: self.shape.area() / self.start_area,
             work: self.flow.steps + self.adjoint.steps,

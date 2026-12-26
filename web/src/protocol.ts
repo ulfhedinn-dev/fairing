@@ -21,9 +21,11 @@ export interface StartOptions {
 
 export interface Step {
   drag: number;
+  /** The part of the drag that is pressure. The rest is friction. */
+  pressure: number;
   lift: number;
+  /** Relative to the starting shape. */
   area: number;
-  work: number;
 }
 
 export type ToWorker =

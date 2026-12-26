@@ -183,6 +183,8 @@ fn open_cylinder() -> Vec<Row> {
         expected,
         got: drag,
     };
+    let pressure = flow.coefficient(flow.pressure_force(&body)[0], d);
+    eprintln!("open cylinder: drag {drag:.4}, of which pressure {pressure:.4}");
     vec![row("Fornberg 1980", 1.498), row("Dennis and Chang 1970", 1.522)]
 }
 
