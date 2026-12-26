@@ -13,7 +13,7 @@ function make(tag: string, attrs: Record<string, string | number>, text?: string
 
 /** Round tick values covering `lo` to `hi`. */
 function ticks(lo: number, hi: number): number[] {
-  const raw = (hi - lo) / 3 || 1;
+  const raw = (hi - lo) / 5 || 1;
   const base = 10 ** Math.floor(Math.log10(raw));
   const step = [1, 2, 5, 10].map((k) => k * base).find((s) => s >= raw) ?? raw;
   const out: number[] = [];
@@ -96,7 +96,7 @@ export class Chart {
     svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
     for (const v of ticks(lo, hi)) {
       svg.append(make("line", { x1: x0, x2: w - 8, y1: y(v), y2: y(v), class: "grid" }));
-      svg.append(make("text", { x: x0 - 8, y: y(v) + 4, "text-anchor": "end" }, v.toFixed(hi - lo < 0.3 ? 2 : 1)));
+      svg.append(make("text", { x: x0 - 8, y: y(v) + 4, "text-anchor": "end" }, v.toFixed(hi - lo < 0.5 ? 2 : 1)));
     }
     svg.append(make("text", { x: x0, y: h - 4 }, "start"));
     const end = Math.max(12, steps.length - 1);

@@ -16,8 +16,8 @@ h1, h2, p, fieldset, dl, dd { margin: 0; padding: 0; border: 0; }
 h2 { font-size: 20px; font-weight: 600; line-height: 1.2; margin-bottom: 14px; }
 .unseen { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
 
-.stage { position: relative; height: clamp(260px, 60vh, 50vw); }
-@media (max-width: 700px) { .stage { height: 62vw; min-height: 260px; } }
+.stage { position: relative; height: clamp(260px, 52vh, 50vw); }
+@media (max-width: 700px) { .stage { height: 80vw; } header p { max-width: 15em; } }
 .stage canvas { width: 100%; height: 100%; display: block; touch-action: pan-y; }
 .stage.drawing canvas { cursor: crosshair; touch-action: none; }
 .stage > :not(canvas) { position: absolute; pointer-events: none; }
@@ -40,6 +40,7 @@ header p { margin-top: 8px; }
 }
 .bar #status { flex: 1 1 14em; color: var(--soft); }
 .key { padding: 8px var(--gutter) 0; color: var(--soft); font-size: 14px; text-align: right; }
+@media (max-width: 700px) { .key { text-align: left; } }
 button {
   font: inherit; font-weight: 600; min-height: 44px; padding: 0 18px; border-radius: 6px;
   border: 1px solid var(--line); background: var(--panel); color: var(--ink); cursor: pointer;
@@ -59,7 +60,7 @@ button.quiet { background: none; border: 0; padding: 0; text-decoration: underli
 .views :focus-visible + span { outline: 2px solid var(--ink); outline-offset: 2px; }
 
 main {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
   gap: 34px 44px; padding: 30px var(--gutter) 36px; max-width: 1500px;
 }
 .shapes { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
@@ -101,10 +102,11 @@ th, td { text-align: right; padding: 5px 8px; border-bottom: 1px solid var(--lin
 th { color: var(--soft); position: sticky; top: 0; background: var(--bg); }
 .history .note { margin-bottom: 8px; }
 
+.proof { margin-top: 32px; }
 .proof p { color: var(--soft); margin-bottom: 14px; }
 dl { margin: 18px 0 0; border-top: 1px solid var(--line); }
 dl div { display: flex; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 dd { font-variant-numeric: tabular-nums; font-weight: 600; }
-.proof .quiet { display: block; margin-top: 14px; }
+.history .quiet { display: block; margin-top: 10px; }
 footer { padding: 22px var(--gutter) 40px; border-top: 1px solid var(--line); color: var(--soft); }
 footer p { max-width: 68ch; }

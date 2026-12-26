@@ -73,33 +73,38 @@ impl Descent {
         Self {
             mirror,
             constraint,
-            smoothing: (d / 8.0).max(2.5),
-            finest: (d / 24.0).max(0.8),
+            smoothing: (d / 8.0).max(2.0),
+            finest: (d / 24.0).max(0.7),
             area: shape.area(),
             centre: shape.centroid(),
         }
     }
 
-    /// The outline to start from: a loose, smooth wrapping when there is
-    /// something to cover, and otherwise the shape itself.
+    /// The outline to start from: a loose, smooth wrapping with a
+    /// nose and a tail when there is something to cover, and otherwise the shape itself.
     #[must_use]
     pub fn first(&self, shape: &Shape) -> Shape {
         let Constraint::Cover(inner) = &self.constraint else { return shape.clone() };
         let n = shape.len();
         let margin = 0.08 * inner.equivalent_diameter();
-        let hull = inner.hull();
+        // A blunt start tends to end in a local optimum with horns on it, so
+        // begin with a point at the front and at the back.
+        let (lo, hi) = inner.bounds();
+        let (reach, y) = (0.6 * (hi[1] - lo[1]), inner.centroid()[1]);
+        let mut pegs = inner.pts.clone();
+        pegs.extend([[lo[0] - reach, y], [hi[0] + reach, y]]);
         let pts = (0..4 * n)
             .map(|k| {
                 let t = std::f64::consts::TAU * k as f64 / (4 * n) as f64;
                 let u = [t.cos(), t.sin()];
-                let far = hull.pts.iter().max_by(|a, b| dot2(**a, u).total_cmp(&dot2(**b, u)));
-                let p = far.expect("a hull has vertices");
+                let far = pegs.iter().max_by(|a, b| dot2(**a, u).total_cmp(&dot2(**b, u)));
+                let p = far.expect("there are pegs");
                 [p[0] + margin * u[0], p[1] + margin * u[1]]
             })
             .collect();
         let mut wrap = Shape { pts }.resampled(n);
         self.fair(&mut wrap, 4.0);
-        self.cover(&mut wrap, inner);
+        cover(&mut wrap, inner);
         if let Some(y) = self.mirror {
             wrap.symmetrise(y);
         }
@@ -209,40 +214,12 @@ impl Descent {
                 let c = next.centroid();
                 next = next.moved([self.centre[0] - c[0], self.centre[1] - c[1]]);
             }
-            Constraint::Cover(inner) => self.cover(&mut next, inner),
+            Constraint::Cover(inner) => cover(&mut next, inner),
         }
         if let Some(y) = self.mirror {
             next.symmetrise(y);
         }
         (next.area() > 0.0 && !next.self_intersects()).then_some(next)
-    }
-
-    /// Pushes the outline out, smoothly, wherever it cuts into `inner`.
-    fn cover(&self, shape: &mut Shape, inner: &Shape) {
-        const CLOSE_ENOUGH: f64 = 0.25 * CONTACT;
-        let n = shape.len();
-        let filter = Filter::new(shape, 0.5 * self.smoothing, &vec![false; n]);
-        for _ in 0..200 {
-            let exposed = inner
-                .pts
-                .iter()
-                .filter(|q| !shape.contains(**q))
-                .map(|q| (nearest_edge(shape, *q), *q))
-                .max_by(|a, b| a.0.2.total_cmp(&b.0.2));
-            let Some(((edge, at, gap), q)) = exposed.filter(|e| e.0.2 > CLOSE_ENOUGH) else { return };
-            let ends = [edge, (edge + 1) % n];
-            let mut load = vec![[0.0; 2]; n];
-            ends.iter().for_each(|&k| load[k] = [1.0, 0.0]);
-            let bump = filter.apply(&load);
-            let peak = 0.5 * (bump[ends[0]][0] + bump[ends[1]][0]);
-            // Slightly further than needed, so that the loop ends.
-            let k = (gap + 0.5 * CLOSE_ENOUGH) / (gap * peak);
-            let push = [k * (q[0] - at[0]), k * (q[1] - at[1])];
-            for (p, b) in shape.pts.iter_mut().zip(&bump) {
-                p[0] += b[0] * push[0];
-                p[1] += b[0] * push[1];
-            }
-        }
     }
 
     /// Damps features of the outline too small for the lattice to judge.
@@ -275,6 +252,37 @@ impl Descent {
             let mut x: Vec<f64> = (0..n).map(|k| mass[k] * shape.pts[k][d]).collect();
             factor.solve(&mut x);
             shape.pts.iter_mut().zip(x).for_each(|(p, x)| p[d] = x);
+        }
+    }
+}
+
+/// Moves the outline out to wherever `inner` sticks through it. Where the two
+/// touch, the outline follows `inner` exactly.
+fn cover(shape: &mut Shape, inner: &Shape) {
+    let n = shape.len();
+    for p in &mut shape.pts {
+        if inner.contains(*p) {
+            *p = inner.closest(*p).0;
+        }
+    }
+    // The vertices are clear now, but an edge can still cut a corner of `inner`.
+    for _ in 0..8 {
+        let mut clear = true;
+        for q in &inner.pts {
+            if shape.contains(*q) {
+                continue;
+            }
+            let (edge, at, gap) = nearest_edge(shape, *q);
+            if gap > 0.25 * CONTACT {
+                clear = false;
+                for k in [edge, (edge + 1) % n] {
+                    shape.pts[k][0] += q[0] - at[0];
+                    shape.pts[k][1] += q[1] - at[1];
+                }
+            }
+        }
+        if clear {
+            break;
         }
     }
 }

@@ -316,27 +316,6 @@ impl Shape {
         }
         false
     }
-
-    /// The convex hull.
-    #[must_use]
-    pub fn hull(&self) -> Self {
-        let mut p = self.pts.clone();
-        p.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
-        let half = |it: &mut dyn Iterator<Item = &P2>| {
-            let mut h: Vec<P2> = Vec::new();
-            for &q in it {
-                while h.len() >= 2 && cross(sub(h[h.len() - 1], h[h.len() - 2]), sub(q, h[h.len() - 1])) <= 0.0 {
-                    h.pop();
-                }
-                h.push(q);
-            }
-            h.pop();
-            h
-        };
-        let mut lower = half(&mut p.iter());
-        lower.extend(half(&mut p.iter().rev()));
-        Self { pts: lower }
-    }
 }
 
 #[cfg(test)]
@@ -406,8 +385,5 @@ mod tests {
         let s = Shape::new(vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]);
         assert!(s.contains([1.0, 1.0]) && !s.contains([5.0, 1.0]));
         assert!((s.closest([6.0, 2.0]).1 - 2.0).abs() < 1e-12);
-        let mut notched = s.pts.clone();
-        notched.insert(1, [2.0, 1.0]);
-        assert_eq!(Shape::new(notched).hull().len(), 4);
     }
 }

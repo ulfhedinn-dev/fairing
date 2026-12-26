@@ -74,6 +74,21 @@
           <input id="arrows" type="checkbox" checked />
           <span>Show where the outline wants to go</span>
         </label>
+
+        <div class="proof">
+        <h2>Is the gradient right?</h2>
+        <p>
+          Each move follows the exact derivative of the drag, found by running the solver backwards.
+          Check it the slow way: nudge the outline in a random direction, solve the flow again, and
+          compare.
+        </p>
+        <button id="check" disabled>Check it</button>
+        <dl id="proof" hidden>
+          <div><dt>Backward solve</dt><dd id="adjoint"></dd></div>
+          <div><dt>Nudge and solve again</dt><dd id="difference"></dd></div>
+          <div><dt>They differ by</dt><dd id="gap"></dd></div>
+        </dl>
+        </div>
       </section>
 
       <section class="history">
@@ -94,21 +109,6 @@
             </table>
           </div>
         </details>
-      </section>
-
-      <section class="proof">
-        <h2>Is the gradient right?</h2>
-        <p>
-          Each move follows the exact derivative of the drag, found by running the solver backwards.
-          Check it the slow way: nudge the outline in a random direction, solve the flow again, and
-          compare.
-        </p>
-        <button id="check" disabled>Check it</button>
-        <dl id="proof" hidden>
-          <div><dt>Backward solve</dt><dd id="adjoint"></dd></div>
-          <div><dt>Nudge and solve again</dt><dd id="difference"></dd></div>
-          <div><dt>They differ by</dt><dd id="gap"></dd></div>
-        </dl>
         <button id="save" class="quiet" disabled>Save the outline as SVG</button>
       </section>
     </main>

@@ -19,6 +19,7 @@ const soon = (f: () => void): void => {
 
 let run = 0;
 let phase: Phase = Phase.Unsteady;
+let started = false;
 let reshaping = false;
 let checking = false;
 let looping = false;
@@ -42,6 +43,10 @@ function frame(solver: Solver): void {
 }
 
 function loop(solver: Solver): void {
+  if (!started) {
+    looping = false;
+    return;
+  }
   if (checking) {
     const progress = solver.tickCheck();
     if (progress >= 1) {
@@ -81,6 +86,7 @@ function receive(solver: Solver, data: ToWorker): void {
       checking = false;
       reshaping = data.reshape;
       const refusal = solver.start(data.options);
+      started = !refusal;
       if (refusal) {
         phase = Phase.Unsteady;
         post({ type: "refused", run, reason: refusal });

@@ -64,12 +64,51 @@ export function place(points: readonly Point[]): Point[] {
   return points.map(([x, y]) => [CENTRE[0] + k * (x - cx), CENTRE[1] + k * (y - cy)]);
 }
 
+/** Where segments `ab` and `cd` cross, if they do. */
+function crossing(a: Point, b: Point, c: Point, d: Point): Point | null {
+  const [rx, ry] = [b[0] - a[0], b[1] - a[1]];
+  const [sx, sy] = [d[0] - c[0], d[1] - c[1]];
+  const det = rx * sy - ry * sx;
+  if (Math.abs(det) < 1e-12) return null;
+  const t = ((c[0] - a[0]) * sy - (c[1] - a[1]) * sx) / det;
+  const u = ((c[0] - a[0]) * ry - (c[1] - a[1]) * rx) / det;
+  return t > 0 && t < 1 && u > 0 && u < 1 ? [a[0] + t * rx, a[1] + t * ry] : null;
+}
+
+/**
+ * Cuts a stroke down to its largest simple loop. Nobody ends a loop exactly
+ * where it began, so strokes usually overshoot and cross themselves.
+ */
+function largestLoop(stroke: Point[]): Point[] {
+  let loop = stroke;
+  for (let pass = 0; pass < 20; pass++) {
+    const n = loop.length;
+    let best: Point[] | null = null;
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 2; j < n; j++) {
+        if (i === 0 && j === n - 1) continue;
+        const at = crossing(loop[i]!, loop[i + 1]!, loop[j]!, loop[(j + 1) % n]!);
+        if (!at) continue;
+        const inner = [at, ...loop.slice(i + 1, j + 1)];
+        const outer = [at, ...loop.slice(j + 1), ...loop.slice(0, i + 1)];
+        for (const half of [inner, outer]) {
+          if (!best || Math.abs(signedArea(half)) > Math.abs(signedArea(best))) best = half;
+        }
+      }
+    }
+    if (!best) break;
+    loop = best;
+  }
+  return loop;
+}
+
 /**
  * Turns a stroke into an outline, or returns null if there is nothing to use.
  * With `mirror`, the half of the stroke with more area is reflected.
  */
-export function fromStroke(stroke: readonly Point[], mirror: boolean): Point[] | null {
-  if (stroke.length < 8) return null;
+export function fromStroke(raw: readonly Point[], mirror: boolean): Point[] | null {
+  if (raw.length < 8) return null;
+  const stroke = largestLoop([...raw]);
   const xs = stroke.map((p) => p[0]);
   const ys = stroke.map((p) => p[1]);
   const span = Math.max(Math.max(...xs) - Math.min(...xs), Math.max(...ys) - Math.min(...ys));

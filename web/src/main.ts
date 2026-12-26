@@ -31,6 +31,7 @@ const ui = {
   arrows: $<HTMLInputElement>("arrows"),
   check: $<HTMLButtonElement>("check"),
   proof: $("proof"),
+  historyNote: $("history-note"),
   save: $<HTMLButtonElement>("save"),
 };
 
@@ -135,6 +136,9 @@ function describe(): string {
 function refresh(): void {
   const over = state.phase === Phase.Optimal || state.phase === Phase.Unsteady;
   ui.reshape.textContent = state.reshaping && !over ? "Pause" : "Reshape";
+  ui.historyNote.textContent = state.cover
+    ? "The first step up is a loose wrapping, which it then tightens."
+    : "Point at the line to see an earlier shape.";
   ui.reshape.disabled = !state.loaded || over || state.checking || state.drawing;
   ui.again.disabled = !state.loaded || state.drawing;
   const settled = state.phase === Phase.Ready || state.phase === Phase.Optimal;
