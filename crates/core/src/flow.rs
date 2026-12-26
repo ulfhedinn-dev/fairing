@@ -1,0 +1,420 @@
+//! The forward problem: steady flow past a shape in a channel.
+//!
+//! The state is the set of post-collision populations `g`. One time step
+//! patches the slots that boundary links will pull from, then pulls and
+//! collides every cell. A steady flow is a fixed point of that step.
+
+use crate::cut::{Cut, CutError, CutShape, Grid};
+use crate::lattice::{Coef, E, OPP, Q, Rates, W, collide, edot, moments};
+use crate::real::Real;
+use crate::shape::Shape;
+
+/// Speed profile of the incoming flow and of the side walls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tunnel {
+    /// Uniform inflow between walls moving with it: a body towed down a channel.
+    Moving,
+    /// Parabolic inflow between fixed walls. The setup speed is the peak.
+    Poiseuille,
+}
+
+/// Everything about the flow except the shape.
+#[derive(Clone, Copy, Debug)]
+pub struct Setup {
+    /// Lattice size.
+    pub grid: Grid,
+    /// Inflow speed in lattice units.
+    pub speed: f64,
+    /// Kinematic viscosity in lattice units.
+    pub viscosity: f64,
+    /// Drop the inertia terms and solve Stokes flow.
+    pub stokes: bool,
+    /// Inflow and side walls.
+    pub tunnel: Tunnel,
+}
+
+impl Setup {
+    /// A setup for a body of diameter `d` cells at Reynolds number `re`.
+    ///
+    /// The speed is held at `max_speed`, unless that would make the viscosity
+    /// larger than the scheme resolves well, in which case it is lowered.
+    #[must_use]
+    pub fn at_reynolds(grid: Grid, d: f64, re: f64, max_speed: f64, tunnel: Tunnel) -> Self {
+        const MAX_VISCOSITY: f64 = 0.4;
+        let speed = max_speed.min(re * MAX_VISCOSITY / d);
+        Self { grid, speed, viscosity: speed * d / re, stokes: false, tunnel }
+    }
+
+    /// Inflow speed at height `y`.
+    #[must_use]
+    pub fn inflow(&self, y: f64) -> f64 {
+        match self.tunnel {
+            Tunnel::Moving => self.speed,
+            Tunnel::Poiseuille => {
+                let h = self.grid.ny as f64;
+                let s = (y + 0.5) / h;
+                4.0 * self.speed * s * (1.0 - s)
+            }
+        }
+    }
+
+    fn wall_speed(&self) -> f64 {
+        match self.tunnel {
+            Tunnel::Moving => self.speed,
+            Tunnel::Poiseuille => 0.0,
+        }
+    }
+
+    pub(crate) fn rates(&self) -> Rates {
+        Rates::from_viscosity(self.viscosity, self.stokes)
+    }
+}
+
+/// A link to the shape, reduced to storage slots and weights.
+#[derive(Clone, Copy)]
+pub(crate) struct BodyLink<T> {
+    /// Population heading for the wall.
+    pub out: usize,
+    /// Population leaving the wall at the same cell.
+    pub back: usize,
+    /// Population heading for the wall, one cell further out.
+    pub far: usize,
+    /// Slot that the reflected population is pulled from.
+    pub slot: usize,
+    /// Weight of `out` and of `back`: `q / (1 + q)`.
+    pub near_w: T,
+    /// Weight of `far`: `(1 - q) / (1 + q)`.
+    pub far_w: T,
+}
+
+/// A link to an inflow or side wall: bounce-back with a known wall velocity.
+#[derive(Clone, Copy)]
+pub(crate) struct WallLink<T> {
+    pub out: usize,
+    pub slot: usize,
+    pub gain: T,
+}
+
+/// A link through the outflow: anti-bounce-back at zero pressure.
+#[derive(Clone, Copy)]
+pub(crate) struct OutletLink {
+    pub cell: usize,
+    pub dir: usize,
+    pub slot: usize,
+}
+
+/// Steady flow solver.
+pub struct Flow<T> {
+    /// The setup this flow was built with.
+    pub setup: Setup,
+    pub(crate) coef: Coef<T>,
+    pub(crate) g: Vec<T>,
+    next: Vec<T>,
+    pub(crate) shape: CutShape,
+    pub(crate) vertices: usize,
+    pub(crate) body: Vec<BodyLink<T>>,
+    pub(crate) walls: Vec<WallLink<T>>,
+    pub(crate) outlet: Vec<OutletLink>,
+    patches: Vec<(usize, T)>,
+    last_u: Vec<[T; 2]>,
+    since_check: usize,
+    /// Time steps taken so far.
+    pub steps: usize,
+}
+
+/// Runs `kernel` on every interior cell. Cell `x` reads direction `i` from
+/// `x - hop[i]` in `src`.
+#[inline(always)]
+pub(crate) fn sweep<T: Real>(
+    grid: Grid,
+    src: &[T],
+    dst: &mut [T],
+    hop: [isize; Q],
+    kernel: impl Fn(&[T; Q], usize) -> [T; Q],
+) {
+    let (n, nx) = (grid.cells(), grid.nx);
+    for y in 0..grid.ny {
+        let row = grid.at(0, y);
+        let s: [&[T]; Q] = std::array::from_fn(|i| {
+            let from = (i * n + row).wrapping_add_signed(-hop[i]);
+            &src[from..from + nx]
+        });
+        let mut rows = dst.chunks_exact_mut(n).map(|c| &mut c[row..row + nx]);
+        let d: [&mut [T]; Q] = std::array::from_fn(|_| rows.next().expect("nine directions"));
+        let [s0, s1, s2, s3, s4, s5, s6, s7, s8] = s.map(|r| &r[..nx]);
+        let [d0, d1, d2, d3, d4, d5, d6, d7, d8] = d.map(|r| &mut r[..nx]);
+        for k in 0..nx {
+            let h = [s0[k], s1[k], s2[k], s3[k], s4[k], s5[k], s6[k], s7[k], s8[k]];
+            let o = kernel(&h, row + k);
+            d0[k] = o[0];
+            d1[k] = o[1];
+            d2[k] = o[2];
+            d3[k] = o[3];
+            d4[k] = o[4];
+            d5[k] = o[5];
+            d6[k] = o[6];
+            d7[k] = o[7];
+            d8[k] = o[8];
+        }
+    }
+}
+
+impl<T: Real> Flow<T> {
+    /// A fluid moving at the inflow speed everywhere, with `shape` in it.
+    ///
+    /// # Errors
+    /// If the shape does not fit the lattice.
+    pub fn new(setup: Setup, shape: &Shape) -> Result<Self, CutError> {
+        let mut flow = Self::empty(setup);
+        flow.place(CutShape::new(setup.grid, shape)?, shape.len());
+        Ok(flow)
+    }
+
+    /// The tunnel with nothing in it.
+    #[must_use]
+    pub fn empty(setup: Setup) -> Self {
+        let grid = setup.grid;
+        let n = grid.cells();
+        let mut g = vec![T::ZERO; Q * n];
+        for y in 0..grid.ny {
+            let u = [setup.inflow(y as f64), 0.0];
+            let nl = setup.rates().inertia;
+            for i in 0..Q {
+                let eu = edot(i, u);
+                let v = W[i] * (3.0 * eu + nl * (4.5 * eu * eu - 1.5 * u[0] * u[0]));
+                let row = i * n + grid.at(0, y);
+                g[row..row + grid.nx].fill(T::of(v));
+            }
+        }
+        let mut flow = Self {
+            setup,
+            coef: Coef::new(setup.rates()),
+            next: g.clone(),
+            g,
+            shape: CutShape::default(),
+            vertices: 0,
+            body: Vec::new(),
+            walls: Vec::new(),
+            outlet: Vec::new(),
+            patches: Vec::new(),
+            last_u: vec![[T::ZERO; 2]; n],
+            since_check: 0,
+            steps: 0,
+        };
+        flow.build_edges();
+        flow
+    }
+
+    fn build_edges(&mut self) {
+        let grid = self.setup.grid;
+        let (nx, ny, n) = (grid.nx, grid.ny, grid.cells());
+        let mut link = |x: usize, y: usize| {
+            for i in 1..Q {
+                let (ex, ey) = (E[i][0], E[i][1]);
+                let through_side = (y == 0 && ey < 0) || (y == ny - 1 && ey > 0);
+                let through_inlet = x == 0 && ex < 0;
+                let through_outlet = x == nx - 1 && ex > 0;
+                let cell = grid.at(x, y);
+                let slot = OPP[i] * n + grid.step(cell, i);
+                let speed = if through_side {
+                    self.setup.wall_speed()
+                } else if through_inlet {
+                    self.setup.inflow(y as f64 + 0.5 * f64::from(ey))
+                } else if through_outlet {
+                    self.outlet.push(OutletLink { cell, dir: i, slot });
+                    continue;
+                } else {
+                    continue;
+                };
+                let gain = T::of(-6.0 * W[i] * f64::from(ex) * speed);
+                self.walls.push(WallLink { out: i * n + cell, slot, gain });
+            }
+        };
+        for x in 0..nx {
+            link(x, 0);
+            link(x, ny - 1);
+        }
+        for y in 1..ny - 1 {
+            link(0, y);
+            link(nx - 1, y);
+        }
+    }
+
+    /// Replaces the shape and keeps the flow as a starting guess.
+    ///
+    /// # Errors
+    /// If the shape does not fit. The old shape then stays in place.
+    pub fn set_shape(&mut self, shape: &Shape) -> Result<(), CutError> {
+        self.place(CutShape::new(self.setup.grid, shape)?, shape.len());
+        Ok(())
+    }
+
+    fn place(&mut self, cut: CutShape, vertices: usize) {
+        let grid = self.setup.grid;
+        let n = grid.cells();
+        let mut was = vec![false; n];
+        let mut now = vec![false; n];
+        self.shape.solid.iter().for_each(|&c| was[c] = true);
+        cut.solid.iter().for_each(|&c| now[c] = true);
+        // Cells the shape has just left take the mean of their fluid neighbours.
+        for &c in self.shape.solid.iter().filter(|&&c| !now[c]) {
+            let near: Vec<usize> =
+                (1..Q).map(|i| grid.step(c, i)).filter(|&m| !was[m] && !now[m]).collect();
+            let k = T::of(1.0 / near.len().max(1) as f64);
+            for i in 0..Q {
+                let sum = near.iter().fold(T::ZERO, |s, &m| s + self.g[i * n + m]);
+                self.g[i * n + c] = sum * k;
+            }
+        }
+        for &c in &cut.solid {
+            (0..Q).for_each(|i| self.g[i * n + c] = T::ZERO);
+        }
+        self.body = cut.cuts.iter().map(|c| Self::body_link(grid, c)).collect();
+        self.shape = cut;
+        self.vertices = vertices;
+    }
+
+    fn body_link(grid: Grid, c: &Cut) -> BodyLink<T> {
+        let n = grid.cells();
+        let far = if c.behind { grid.step(c.cell, OPP[c.dir]) } else { c.cell };
+        BodyLink {
+            out: c.dir * n + c.cell,
+            back: OPP[c.dir] * n + c.cell,
+            far: c.dir * n + far,
+            slot: OPP[c.dir] * n + grid.step(c.cell, c.dir),
+            near_w: T::of(c.q / (1.0 + c.q)),
+            far_w: T::of((1.0 - c.q) / (1.0 + c.q)),
+        }
+    }
+
+    #[inline(always)]
+    pub(crate) fn cell_state(&self, cell: usize) -> [T; Q] {
+        let n = self.setup.grid.cells();
+        std::array::from_fn(|i| self.g[i * n + cell])
+    }
+
+    /// Population sent back by the wall on a body link.
+    #[inline(always)]
+    pub(crate) fn reflected(&self, l: &BodyLink<T>) -> T {
+        l.near_w * (self.g[l.out] + self.g[l.back]) + l.far_w * self.g[l.far]
+    }
+
+    fn step(&mut self) {
+        let grid = self.setup.grid;
+        let n = grid.cells();
+        // All patches are computed from the clean state before any is written.
+        let mut patches = std::mem::take(&mut self.patches);
+        patches.clear();
+        patches.extend(self.body.iter().map(|l| (l.slot, self.reflected(l))));
+        patches.extend(self.walls.iter().map(|l| (l.slot, self.g[l.out] + l.gain)));
+        let nl = self.coef.nl;
+        patches.extend(self.outlet.iter().map(|l| {
+            let (_, ux, uy) = moments(&self.cell_state(l.cell));
+            let eu = T::of(f64::from(E[l.dir][0])) * ux + T::of(f64::from(E[l.dir][1])) * uy;
+            let sq = T::of(4.5) * eu * eu - T::of(1.5) * (ux * ux + uy * uy);
+            (l.slot, T::of(2.0 * W[l.dir]) * nl * sq - self.g[l.dir * n + l.cell])
+        }));
+        for &(slot, v) in &patches {
+            self.g[slot] = v;
+        }
+        self.patches = patches;
+
+        let c = self.coef;
+        let hop = std::array::from_fn(|i| grid.hop(i));
+        sweep(grid, &self.g, &mut self.next, hop, |h, _| collide(h, &c));
+        for &s in &self.shape.solid {
+            (0..Q).for_each(|i| self.next[i * n + s] = T::ZERO);
+        }
+        std::mem::swap(&mut self.g, &mut self.next);
+        self.steps += 1;
+        self.since_check += 1;
+    }
+
+    /// Takes `n` time steps.
+    pub fn run(&mut self, n: usize) {
+        for _ in 0..n {
+            self.step();
+        }
+    }
+
+    /// Mean change of the velocity per step since the last call, relative to
+    /// the inflow speed. It goes to zero as the flow becomes steady.
+    pub fn residual(&mut self) -> f64 {
+        let grid = self.setup.grid;
+        let mut sum = 0.0;
+        for y in 0..grid.ny {
+            for x in 0..grid.nx {
+                let c = grid.at(x, y);
+                let (_, ux, uy) = moments(&self.cell_state(c));
+                let old = std::mem::replace(&mut self.last_u[c], [ux, uy]);
+                sum += (ux - old[0]).f64().powi(2) + (uy - old[1]).f64().powi(2);
+            }
+        }
+        let steps = std::mem::take(&mut self.since_check).max(1) as f64;
+        (sum / (grid.nx * grid.ny) as f64).sqrt() / (self.setup.speed * steps)
+    }
+
+    /// Runs until [`Flow::residual`] falls below `tol`, or for `max_steps`.
+    /// Returns whether it converged.
+    pub fn converge(&mut self, tol: f64, max_steps: usize) -> bool {
+        const BATCH: usize = 50;
+        self.residual();
+        for _ in 0..max_steps.div_ceil(BATCH) {
+            self.run(BATCH);
+            let r = self.residual();
+            if r < tol {
+                return true;
+            }
+            if !r.is_finite() {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// Force of the fluid on the shape, `[drag, lift]`, in lattice units.
+    #[must_use]
+    pub fn force(&self) -> [f64; 2] {
+        let mut f = [0.0; 2];
+        for (l, c) in self.body.iter().zip(&self.shape.cuts) {
+            let m = (self.g[l.out] + self.reflected(l)).f64();
+            f[0] += m * f64::from(E[c.dir][0]);
+            f[1] += m * f64::from(E[c.dir][1]);
+        }
+        f
+    }
+
+    /// Turns a force into a coefficient, `F / (U^2 d / 2)`.
+    #[must_use]
+    pub fn coefficient(&self, force: f64, d: f64) -> f64 {
+        2.0 * force / (self.setup.speed.powi(2) * d)
+    }
+
+    /// Density deviation and velocity at cell `(x, y)`. Pressure is a third of
+    /// the density deviation.
+    #[must_use]
+    pub fn at(&self, x: usize, y: usize) -> [f64; 3] {
+        let (r, ux, uy) = moments(&self.cell_state(self.setup.grid.at(x, y)));
+        [r.f64(), ux.f64(), uy.f64()]
+    }
+
+    /// The links between the fluid and the shape.
+    #[must_use]
+    pub fn cuts(&self) -> &[Cut] {
+        &self.shape.cuts
+    }
+
+    /// Storage indices of the cells inside the shape.
+    #[must_use]
+    pub fn solid(&self) -> &[usize] {
+        &self.shape.solid
+    }
+
+    pub(crate) fn state(&self) -> &[T] {
+        &self.g
+    }
+
+    pub(crate) fn state_mut(&mut self) -> &mut [T] {
+        &mut self.g
+    }
+}

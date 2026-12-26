@@ -1,0 +1,10 @@
+[package]
+name = "fairing-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Steady lattice Boltzmann flow, its discrete adjoint, and a shape optimiser."
+
+[lints]
+workspace = true

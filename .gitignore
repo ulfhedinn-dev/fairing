@@ -1,0 +1,6 @@
+/target
+/node_modules
+/dist
+/web/public/fairing.wasm
+/test-results
+/playwright-report
