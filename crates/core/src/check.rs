@@ -11,11 +11,13 @@ use crate::flow::{DEPTH, Flow};
 use crate::real::Real;
 use crate::shape::{P2, Shape};
 
-/// Largest outline displacement to try, in cells. It is halved until no lattice
-/// link changes sides, because the drag has a tiny jump where one does.
+/// Largest outline displacement to try, in cells. It is halved until every link
+/// is cut by the same edge before and after, because the drag has a tiny jump or
+/// a kink where one changes. Below the smallest, rounding is the bigger error.
 const NUDGE: f64 = 1e-3;
-const TOLERANCE: f64 = 1e-12;
-const MAX_BATCHES: usize = 250;
+const SMALLEST_NUDGE: f64 = 2e-4;
+const TOLERANCE: f64 = 1e-14;
+const MAX_BATCHES: usize = 300;
 
 /// A smooth random motion of the outline along its normals, up to one cell long.
 #[must_use]
@@ -48,10 +50,10 @@ fn nudged(shape: &Shape, moves: &[P2], k: f64) -> Shape {
     Shape { pts: shape.pts.iter().zip(moves).map(step).collect() }
 }
 
-/// Which links are cut, ignoring where.
-fn links(grid: Grid, shape: &Shape) -> Option<Vec<(usize, usize, bool)>> {
+/// Which links are cut and by which edge, ignoring where.
+fn links(grid: Grid, shape: &Shape) -> Option<Vec<(usize, usize, bool, usize)>> {
     let cut = CutShape::new(grid, shape).ok()?;
-    Some(cut.cuts.iter().map(|c| (c.cell, c.dir, c.behind)).collect())
+    Some(cut.cuts.iter().map(|c| (c.cell, c.dir, c.behind, c.edge)).collect())
 }
 
 /// A finite-difference check in progress.
@@ -81,7 +83,7 @@ impl GradientCheck {
         let here = links(grid, shape);
         let same = |k: f64| links(grid, &nudged(shape, moves, k)) == here;
         let mut nudge = NUDGE;
-        while nudge > 1e-6 && !(same(nudge) && same(-nudge)) {
+        while nudge > SMALLEST_NUDGE && !(same(nudge) && same(-nudge)) {
             nudge *= 0.5;
         }
         let adjoint = adjoint.widen(&base);

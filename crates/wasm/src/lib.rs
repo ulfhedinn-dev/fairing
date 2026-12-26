@@ -5,11 +5,7 @@
 //! an address, and the page reads or writes linear memory there. The addresses
 //! are only valid until the next call. See `web/src/solver.ts` for the other side.
 
-#![allow(
-    clippy::cast_possible_truncation,
-    clippy::cast_precision_loss,
-    clippy::missing_panics_doc,
-)]
+#![allow(clippy::cast_possible_truncation, clippy::cast_precision_loss, clippy::missing_panics_doc)]
 
 use fairing_core::{
     Constraint, CutError, GradientCheck, Grid, Phase, Session, Setup, Shape, Tolerances, Tunnel,
@@ -54,7 +50,7 @@ pub extern "C" fn start(nx: usize, ny: usize, reynolds: f64, mirror: u32, cover:
     with(|a| {
         a.session = None;
         a.check = None;
-        let pts: Vec<[f64; 2]> = a.input.chunks_exact(2).map(|p| [p[0], p[1]]).collect();
+        let pts: Vec<[f64; 2]> = a.input.as_chunks::<2>().0.to_vec();
         if pts.len() < 3 || pts.iter().flatten().any(|v| !v.is_finite()) {
             return 3;
         }
@@ -212,9 +208,7 @@ pub extern "C" fn check_start(seed: u32) -> u32 {
 /// Does one batch of the check. Returns its progress, from 0 to 1.
 #[unsafe(no_mangle)]
 pub extern "C" fn check_tick() -> f64 {
-    with(|a| {
-        a.check.as_mut().map_or(1.0, |c| if c.tick() { c.progress().min(0.99) } else { 1.0 })
-    })
+    with(|a| a.check.as_mut().map_or(1.0, |c| if c.tick() { c.progress().min(0.99) } else { 1.0 }))
 }
 
 /// The two derivatives a finished check compares, as drag coefficient per cell:

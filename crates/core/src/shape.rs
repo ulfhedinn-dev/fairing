@@ -217,8 +217,7 @@ impl Shape {
             upper.push([a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])]);
         }
         upper.push(*path.last()?);
-        let lower: Vec<P2> =
-            upper[1..n / 2].iter().rev().map(|p| [p[0], 2.0 * y - p[1]]).collect();
+        let lower: Vec<P2> = upper[1..n / 2].iter().rev().map(|p| [p[0], 2.0 * y - p[1]]).collect();
         upper.extend(lower);
         Some(Self { pts: upper })
     }
@@ -303,9 +302,8 @@ impl Shape {
                 }
                 // Rounding makes the sign test unreliable for edges in line with
                 // each other, so rule out disjoint boxes first.
-                let apart = |k: usize| {
-                    a[k].max(b[k]) < c[k].min(d[k]) || c[k].max(d[k]) < a[k].min(b[k])
-                };
+                let apart =
+                    |k: usize| a[k].max(b[k]) < c[k].min(d[k]) || c[k].max(d[k]) < a[k].min(b[k]);
                 if apart(0) || apart(1) {
                     continue;
                 }

@@ -95,7 +95,8 @@ impl<T: Real> Adjoint<T> {
     fn step(&mut self, flow: &Flow<T>) {
         let grid = flow.setup.grid;
         let n = grid.cells();
-        let force = |i: usize| T::of(E[i][0] as f64 * self.weight[0] + E[i][1] as f64 * self.weight[1]);
+        let force =
+            |i: usize| T::of(E[i][0] as f64 * self.weight[0] + E[i][1] as f64 * self.weight[1]);
 
         // Every population the forward step replaced at a boundary gives up its
         // multiplier here. All are read and zeroed before anything is added back.

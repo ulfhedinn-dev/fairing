@@ -180,7 +180,7 @@ impl CutShape {
         let mut solid = Vec::new();
         for (y, hits) in row_hits.iter_mut().enumerate() {
             hits.sort_by(f64::total_cmp);
-            for span in hits.chunks_exact(2) {
+            for span in hits.as_chunks::<2>().0 {
                 let first = span[0].floor() as usize + 1;
                 let last = span[1].floor() as usize;
                 for x in first..=last {
@@ -273,7 +273,14 @@ mod tests {
     fn a_thin_tail_still_blocks_the_flow() {
         // Thinner than a cell, between two rows: no cell is inside the tail,
         // but the links across it are cut from both sides.
-        let s = Shape::new(vec![[10.2, 10.3], [14.2, 14.3], [30.4, 14.4], [30.4, 14.6], [14.2, 14.7], [10.2, 18.7]]);
+        let s = Shape::new(vec![
+            [10.2, 10.3],
+            [14.2, 14.3],
+            [30.4, 14.4],
+            [30.4, 14.6],
+            [14.2, 14.7],
+            [10.2, 18.7],
+        ]);
         let c = CutShape::new(G, &s).unwrap();
         let below = G.at(25, 14);
         assert!(c.cuts.iter().any(|k| k.cell == below && k.dir == 2));
@@ -282,7 +289,13 @@ mod tests {
 
     #[test]
     fn rejects_shapes_that_do_not_fit() {
-        assert_eq!(CutShape::new(G, &Shape::circle([4.0, 14.0], 5.0, 30)).unwrap_err(), CutError::TooClose);
-        assert_eq!(CutShape::new(G, &Shape::circle([14.5, 14.5], 0.2, 30)).unwrap_err(), CutError::TooSmall);
+        assert_eq!(
+            CutShape::new(G, &Shape::circle([4.0, 14.0], 5.0, 30)).unwrap_err(),
+            CutError::TooClose
+        );
+        assert_eq!(
+            CutShape::new(G, &Shape::circle([14.5, 14.5], 0.2, 30)).unwrap_err(),
+            CutError::TooSmall
+        );
     }
 }

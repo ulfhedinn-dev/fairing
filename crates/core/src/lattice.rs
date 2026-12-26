@@ -177,7 +177,9 @@ mod tests {
         let c = Coef::new(Rates::from_viscosity(0.05, false));
         let h = sample(1);
         let (a, b) = (moments(&h), moments(&collide(&h, &c)));
-        assert!((a.0 - b.0).abs() < 1e-15 && (a.1 - b.1).abs() < 1e-15 && (a.2 - b.2).abs() < 1e-15);
+        assert!(
+            (a.0 - b.0).abs() < 1e-15 && (a.1 - b.1).abs() < 1e-15 && (a.2 - b.2).abs() < 1e-15
+        );
     }
 
     #[test]

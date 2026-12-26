@@ -5,6 +5,10 @@
 //! its work. Anderson's method takes the last few iterates and combines them so
 //! that the predicted change is as small as possible in the least-squares sense.
 //! For the linear adjoint it is equivalent to GMRES.
+//!
+//! It looks for the fixed point rather than following the flow in time, so it can
+//! also land on a steady flow that is unstable, such as the still wake behind a
+//! cylinder at a Reynolds number where the real one swings.
 
 use crate::linalg::Cholesky;
 use crate::real::Real;
@@ -27,7 +31,7 @@ fn dot<T: Real>(a: &[T], b: &[T]) -> f64 {
     let mut total = 0.0;
     for (a, b) in a.chunks(4096).zip(b.chunks(4096)) {
         let mut lane = [T::ZERO; 16];
-        for (a, b) in a.chunks_exact(16).zip(b.chunks_exact(16)) {
+        for (a, b) in a.as_chunks::<16>().0.iter().zip(b.as_chunks::<16>().0) {
             for k in 0..16 {
                 lane[k] += a[k] * b[k];
             }
@@ -43,7 +47,14 @@ impl<T: Real> Anderson<T> {
     /// Keeps up to `depth` past differences.
     #[must_use]
     pub fn new(depth: usize) -> Self {
-        Self { depth, df: Vec::new(), dg: Vec::new(), last: None, gram: Vec::new(), norm: f64::INFINITY }
+        Self {
+            depth,
+            df: Vec::new(),
+            dg: Vec::new(),
+            last: None,
+            gram: Vec::new(),
+            norm: f64::INFINITY,
+        }
     }
 
     /// Forgets the history. Call it when the map changes.

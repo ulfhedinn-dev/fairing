@@ -302,9 +302,8 @@ struct Filter {
 impl Filter {
     fn new(shape: &Shape, smoothing: f64, held: &[bool]) -> Self {
         let n = shape.len();
-        let mass: Vec<f64> = (0..n)
-            .map(|k| 0.5 * (length(shape, k) + length(shape, (k + n - 1) % n)))
-            .collect();
+        let mass: Vec<f64> =
+            (0..n).map(|k| 0.5 * (length(shape, k) + length(shape, (k + n - 1) % n))).collect();
         let mut m = vec![vec![0.0; n]; n];
         for k in 0..n {
             m[k][k] += mass[k];
@@ -410,7 +409,8 @@ mod tests {
 
     #[test]
     fn never_cuts_into_the_covered_shape() {
-        let inner = Shape::new(vec![[40.0, 35.0], [52.0, 35.0], [52.0, 45.0], [40.0, 45.0]]).resampled(100);
+        let inner =
+            Shape::new(vec![[40.0, 35.0], [52.0, 35.0], [52.0, 45.0], [40.0, 45.0]]).resampled(100);
         let d = Descent::new(&inner, Constraint::Cover(inner.clone()), None);
         let mut s = d.first(&inner);
         // Push the front out and everything else in.
