@@ -531,7 +531,7 @@ impl<T: Real> Flow<T> {
             sum += w * self.at(x, y)[0] / 3.0;
             weight += w;
         }
-        (weight > 1e-9).then(|| sum / weight)
+        (weight > 1e-9).then_some(sum / weight)
     }
 
     /// Turns a force into a coefficient, `F / (U^2 d / 2)`.
