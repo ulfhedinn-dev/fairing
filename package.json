@@ -7,15 +7,18 @@
     "node": ">=22"
   },
   "scripts": {
-    "wasm": "node scripts/build-wasm.mjs",
     "dev": "npm run wasm && vite web",
-    "build": "npm run wasm && tsc -p web && vite build web",
+    "build": "npm run wasm && npm run typecheck && vite build web",
     "preview": "vite preview web",
     "single": "npm run build && node scripts/build-single.mjs",
+    "wasm": "node scripts/build-wasm.mjs",
+    "typecheck": "tsc -p web && tsc -p tests",
+    "test": "cargo test --workspace --release",
     "test:e2e": "playwright test"
   },
   "devDependencies": {
     "@playwright/test": "^1.66.1",
+    "@types/node": "^26.6.12",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   }

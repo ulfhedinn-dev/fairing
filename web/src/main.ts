@@ -137,7 +137,7 @@ function refresh(): void {
   const over = state.phase === Phase.Optimal || state.phase === Phase.Unsteady;
   ui.reshape.textContent = state.reshaping && !over ? "Pause" : "Reshape";
   ui.historyNote.textContent = state.cover
-    ? "The first step up is a loose wrapping, which it then tightens."
+    ? "The second point is a loose wrapping, which it then tightens."
     : "Point at the line to see an earlier shape.";
   ui.reshape.disabled = !state.loaded || over || state.checking || state.drawing;
   ui.again.disabled = !state.loaded || state.drawing;
@@ -178,6 +178,11 @@ function show(): void {
   });
 }
 
+function fail(message: string): void {
+  ui.status.textContent = "The solver could not start. It needs a browser with WebAssembly SIMD.";
+  console.error(message);
+}
+
 function receive({ data }: MessageEvent<FromWorker>): void {
   if (data.type === "ready") {
     state.loaded = true;
@@ -185,8 +190,7 @@ function receive({ data }: MessageEvent<FromWorker>): void {
     return;
   }
   if (data.type === "failed") {
-    ui.status.textContent = "The solver could not start. It needs a browser with WebAssembly SIMD.";
-    console.error(data.message);
+    fail(data.message);
     return;
   }
   if (data.run !== state.run) return;
@@ -370,4 +374,5 @@ showFlow();
 listShapes();
 refresh();
 worker.onmessage = receive;
+worker.onerror = (e) => fail(e.message);
 send({ type: "load", url: globalThis.fairingWasm ?? new URL("fairing.wasm", document.baseURI).href });
