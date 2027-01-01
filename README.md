@@ -2,6 +2,8 @@
 
 Pick a shape or draw one, press **Reshape**, and watch it find its own way to less drag.
 
+**Try it: <https://ulfhedinn-dev.github.io/fairing/>**
+
 ![A square in a flow turns into a slender body with 36% less drag](docs/square.webp)
 
 Fairing runs a real flow solver in the browser. It solves the flow past the shape, solves
@@ -132,4 +134,5 @@ npx playwright install chromium
 npm run test:e2e       # the page
 ```
 
-CI runs both, along with `cargo fmt`, Clippy, the type checker and the quick benchmarks.
+CI runs both, along with `cargo fmt`, Clippy, the type checker and the quick benchmarks. When
+they all pass on `main`, it publishes the page to GitHub Pages.
